@@ -4,7 +4,9 @@ from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
+import pytest
 
+from kite_algo.backtest.metrics import compute_metrics
 from kite_algo.backtest.models import (
     BacktestConfig,
     BacktestResults,
@@ -88,6 +90,28 @@ def test_walk_forward_partitions_correctly() -> None:
     assert isinstance(res.aggregate_test_sharpe, float)
     assert -1.0 <= res.is_oos_correlation <= 1.0
     assert res.aggregate_test_max_dd_pct <= 0.0
+
+
+def test_aggregate_sharpe_is_measured_like_every_other_sharpe() -> None:
+    # Hourly bars (1,750 a year) but daily returns: only the days may be annualised.
+    idx = pd.date_range("2022-01-03", periods=300, freq="D")
+    df = pd.DataFrame({"x": np.random.default_rng(1).normal(0.5, 5.0, size=300)}, index=idx)
+    cfg = BacktestConfig(bars_per_year=1750.0)
+    runs: list[BacktestResults] = []
+
+    def run(window: pd.DataFrame, strategy: object, config: BacktestConfig) -> BacktestResults:
+        runs.append(_fake_run(window, strategy, config))
+        return runs[-1]
+
+    wfv = WalkForwardValidator(
+        train_window_days=200, test_window_days=60, step_days=60, purge_days=2, embargo_days=0,
+    )
+    res = wfv.run(df, _strategy_factory, cfg, run)
+
+    assert len(res.windows) == 1
+    only_test_run = runs[-1]
+    expected = compute_metrics([], only_test_run.equity_curve, only_test_run.daily_results, cfg)
+    assert res.aggregate_test_sharpe == pytest.approx(expected.sharpe)
 
 
 def test_walk_forward_anchored_keeps_train_start_fixed() -> None:

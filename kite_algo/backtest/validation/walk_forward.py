@@ -166,17 +166,17 @@ class WalkForwardValidator:
         else:
             is_oos_corr = 0.0
 
-        # Aggregate metrics on pooled OOS daily returns.
+        # Aggregate metrics on pooled OOS daily returns, measured like
+        # compute_metrics: 252 days a year, after the risk-free rate.
         if pooled_oos_returns:
             pooled = np.concatenate(pooled_oos_returns)
         else:
             pooled = np.array([], dtype=np.float64)
 
-        bars_per_year = float(config.bars_per_year)
         if pooled.size >= 2:
-            mu = float(pooled.mean())
+            mu = float(pooled.mean()) - config.risk_free_rate_annual / 252.0
             sd = float(pooled.std(ddof=1))
-            agg_sharpe = (mu / sd) * math.sqrt(bars_per_year) if sd > 1e-12 else 0.0
+            agg_sharpe = (mu / sd) * math.sqrt(252.0) if sd > 1e-12 else 0.0
         else:
             agg_sharpe = 0.0
 

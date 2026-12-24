@@ -95,6 +95,8 @@ def main() -> None:
         risk_free_rate_annual=0.065,
         bars_per_year=1750.0,
     )
+    # The metrics subtract the risk-free rate before every Sharpe. Sections 5 to 7 do too.
+    daily_rf = base_cfg.risk_free_rate_annual / PERIODS_PER_YEAR
 
     # ── 1. Baseline ───────────────────────────────────────────────────────
     banner("1. BASELINE — Pine 1:1 (ST 10/3 + EMA200, 1H Nifty futures, slippage 1.5 bps)")
@@ -136,7 +138,7 @@ def main() -> None:
             s = build_strategy(df, st_period=p, st_mult=k)
             r = run_backtest(df, s, base_cfg, regime_tagger=regime_tagger, benchmark=None)
             grid_metrics.append((p, k, r.metrics))
-            grid_returns.append(r.daily_returns)
+            grid_returns.append(r.daily_returns - daily_rf)
     print(f"{'period':>8} {'mult':>6} {'sharpe':>7} {'cagr%':>7} {'mdd%':>7} {'trades':>7} {'win%':>6}")
     for p, k, m in grid_metrics:
         print(f"{p:>8d} {k:>6.1f} {m.sharpe:>7.2f} {m.cagr*100:>7.2f} {m.max_dd_pct*100:>7.2f} {m.n_trades:>7d} {m.win_rate*100:>6.1f}")
@@ -155,7 +157,7 @@ def main() -> None:
 
     # ── 6. Deflated Sharpe + PSR ─────────────────────────────────────────
     banner("6. DEFLATED SHARPE + PSR")
-    base_dr = res.daily_returns
+    base_dr = res.daily_returns - daily_rf
     psr_zero = annualized_psr(base_dr, benchmark_annual_sr=0.0, periods_per_year=PERIODS_PER_YEAR)
     bah_sharpe = res.benchmark_metrics.sharpe if res.benchmark_metrics else 0.0
     psr_bah = annualized_psr(base_dr, benchmark_annual_sr=bah_sharpe, periods_per_year=PERIODS_PER_YEAR)
