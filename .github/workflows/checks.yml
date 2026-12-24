@@ -1,0 +1,21 @@
+# Runs the tests on two versions of Python. They use made-up answers from Kite, so they need no Zerodha account or keys.
+# GitHub starts it for every push and every pull request. It changes nothing in the repository.
+name: checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
