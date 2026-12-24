@@ -50,6 +50,10 @@ class TestOverallShape:
             assert schema["type"] == "object"
             assert "properties" in schema
 
+    def test_description_says_what_the_tool_does(self, tools) -> None:
+        assert _by_name(tools, "ltp")["description"].startswith("Last traded price")
+        assert [t["name"] for t in tools if t["description"].startswith("usage:")] == []
+
     def test_alphabetical_order(self, tools) -> None:
         names = [t["name"] for t in tools]
         assert names == sorted(names)
