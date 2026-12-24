@@ -16,6 +16,7 @@ import argparse
 import io
 import json
 from contextlib import redirect_stdout
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -219,9 +220,15 @@ class TestCmdMarginsFallbackFlow:
 
 
 class TestHealthDegradedPath:
+    @patch("kite_algo.kite_tool._instruments_cache_path", return_value=Path(__file__))
+    @patch("kite_algo.kite_tool.load_session", return_value={"access_token": "test"})
     @patch("kite_algo.kite_tool._new_client")
-    def test_health_reports_degraded_when_margins_500(self, mock_new_client) -> None:
+    def test_health_reports_degraded_when_margins_500(
+        self, mock_new_client, _session, _cache, monkeypatch,
+    ) -> None:
         from kite_algo.kite_tool import cmd_health
+        monkeypatch.setenv("KITE_API_KEY", "test")
+        monkeypatch.setenv("KITE_API_SECRET", "test")
         client = MagicMock()
         client.profile.return_value = {"user_id": "TEST1"}
         client.margins.side_effect = _build_general_exception()
