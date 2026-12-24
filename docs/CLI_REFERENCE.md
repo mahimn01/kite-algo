@@ -116,7 +116,9 @@ of them.
 
 6. **Idempotent placement** — every `place` auto-generates a unique tag (or
    accepts `--tag`). On transient failure, the placer polls the orderbook by
-   tag before retrying. Never double-fills.
+   tag before retrying. Running `place` again with the same `--idempotency-key`
+   also looks there first. An order that takes more than about 7 seconds to
+   show up in the orderbook could still be sent twice.
 
 7. **Dry-run** — `place --dry-run` or `TRADING_DRY_RUN=true` calls
    `order_margins()` for a margin

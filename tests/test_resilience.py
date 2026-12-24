@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from kite_algo import resilience
 from kite_algo.resilience import (
     IdempotentOrderPlacer,
     KiteRateLimiter,
@@ -356,6 +357,42 @@ class TestIdempotentOrderPlacer:
 
         _, kwargs = client.place_order.call_args
         assert kwargs["tag"] == "MY_TAG"
+
+    def test_look_first_returns_an_order_already_in_the_book(self, monkeypatch) -> None:
+        monkeypatch.setattr(resilience, "_ORDERBOOK_POLL_DELAYS", (0.0,))
+        client = Mock()
+        client.orders.return_value = [{"order_id": "ORD_1", "tag": "KA1"}]
+
+        order_id = IdempotentOrderPlacer(client).place(
+            **self._base_args(), tag="KA1", look_first=True,
+        )
+
+        assert order_id == "ORD_1"
+        client.place_order.assert_not_called()
+
+    def test_look_first_places_when_the_book_has_no_match(self, monkeypatch) -> None:
+        monkeypatch.setattr(resilience, "_ORDERBOOK_POLL_DELAYS", (0.0,))
+        client = Mock()
+        client.orders.return_value = [{"order_id": "ORD_1", "tag": "OTHER"}]
+        client.place_order.return_value = "ORD_2"
+
+        order_id = IdempotentOrderPlacer(client).place(
+            **self._base_args(), tag="KA1", look_first=True,
+        )
+
+        assert order_id == "ORD_2"
+        assert "look_first" not in client.place_order.call_args.kwargs
+
+    def test_look_first_sends_nothing_when_the_book_is_unreadable(self, monkeypatch) -> None:
+        monkeypatch.setattr(resilience, "_ORDERBOOK_POLL_DELAYS", (0.0,))
+        client = Mock()
+        client.orders.side_effect = Exception("offline")
+
+        with pytest.raises(OrderbookLookupError):
+            IdempotentOrderPlacer(client).place(
+                **self._base_args(), tag="KA1", look_first=True,
+            )
+        client.place_order.assert_not_called()
 
     def test_no_retry_on_input_exception(self) -> None:
         client = Mock()

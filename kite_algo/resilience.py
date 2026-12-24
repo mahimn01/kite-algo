@@ -471,11 +471,18 @@ class IdempotentOrderPlacer:
         order_type: str,
         tag: str | None = None,
         max_attempts: int = 3,
+        look_first: bool = False,
         **extra: Any,
     ) -> str:
-        """Place an order with idempotent retry. Returns order_id."""
+        """Place an order with idempotent retry. Returns order_id.
+
+        Set `look_first` when an earlier process may already have sent `tag`:
+        the orderbook is then checked before the first attempt too.
+        """
         if tag is None:
             tag = new_order_tag()
+        if look_first and (found := self._poll_orderbook_for_tag(tag)):
+            return found.get("order_id", "")
 
         payload: dict[str, Any] = {
             "variety": variety,

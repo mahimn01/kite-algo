@@ -2970,6 +2970,7 @@ def cmd_place(args: argparse.Namespace) -> int:
     # If --tag is given explicitly, it wins over the key-derived tag.
 
     idem_store: IdempotencyStore | None = None
+    existing = None
     idem_key = getattr(args, "idempotency_key", None)
     if idem_key:
         idem_store = IdempotencyStore()
@@ -3020,6 +3021,7 @@ def cmd_place(args: argparse.Namespace) -> int:
             product=args.product,
             order_type=args.order_type,
             tag=tag,
+            look_first=existing is not None,
             **extras,
         )
     except Exception as exc:

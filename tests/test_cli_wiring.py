@@ -535,6 +535,45 @@ class TestIdempotencyKey:
         # Simpler: find the "replayed": true substring.
         assert '"replayed": true' in out
 
+    def test_repeat_finds_the_order_that_went_through(
+        self, parser, monkeypatch, tmp_path
+    ) -> None:
+        """Kite takes the order, then the connection drops. A second run with
+        the same key must find that order and not send another one.
+        """
+        from kite_algo import kite_tool as kt, resilience
+        from kite_algo.idempotency import IdempotencyStore
+
+        monkeypatch.setattr(
+            kt, "IdempotencyStore",
+            lambda: IdempotencyStore(tmp_path / "idem.sqlite"),
+        )
+        monkeypatch.setattr(resilience, "_ORDERBOOK_POLL_DELAYS", (0.0,))
+        NetworkException = type("NetworkException", (Exception,), {})
+
+        class FakeKite:
+            def __init__(self) -> None:
+                self.sent: list[dict] = []
+                self.online = True
+
+            def place_order(self, **order):
+                self.sent.append({"order_id": f"ORD_{len(self.sent) + 1}", **order})
+                self.online = False
+                raise NetworkException("connection dropped")
+
+            def orders(self):
+                if not self.online:
+                    raise NetworkException("still offline")
+                return self.sent
+
+        kite = FakeKite()
+        monkeypatch.setattr(kt, "_new_client", lambda: kite)
+
+        assert kt.cmd_place(self._args(parser, "AGENT_TURN_Y")) == 1
+        kite.online = True
+        assert kt.cmd_place(self._args(parser, "AGENT_TURN_Y")) == 0
+        assert len(kite.sent) == 1
+
     def test_derived_tag_is_deterministic(self, parser, monkeypatch, tmp_path) -> None:
         """Same key produces same tag — orderbook lookups across process
         boundaries still find the order.
