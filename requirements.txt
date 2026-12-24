@@ -5,6 +5,10 @@ pandas>=2.0.0
 numpy>=1.24.0
 scipy>=1.11.0
 
+# Backtests: price files and charts
+pyarrow>=15.0.0
+matplotlib>=3.8.0
+
 # Testing
 pytest>=7.4.0
 pytest-mock>=3.11.0
