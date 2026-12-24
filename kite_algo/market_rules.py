@@ -179,22 +179,24 @@ def mis_status(exchange: str, when: datetime | None = None) -> str:
 # -----------------------------------------------------------------------------
 
 # Exchange freeze quantity per underlying — the max quantity that can go
-# through in a single order. Kite does NOT expose this via API. These values
-# are from NSE's Feb 2026 freeze circular — update quarterly.
+# through in a single order. Kite does NOT expose this via API, so refresh
+# these when an exchange changes them.
 #
-# Source: https://www1.nseindia.com/content/fo/fo_contract_mkt_wise_pos_limits.xls
-# (NSE File: "Market-wise position limits & quantity freeze" circular).
+# The five NSE indices are from NSE's contract file of 24 December 2026, where
+# `MaxTradQty` is the freeze quantity plus one:
+# https://nsearchives.nseindia.com/content/fo/NSE_FO_contract_24122026.csv.gz
+# The BSE and stock values are older and were not checked against it.
 #
 # An agent placing F&O orders should compare against `freeze_qty(underlying)`
 # — Kite splits via `autoslice`, but autoslice is capped at 10 slices
 # post-SEBI, so ceiling = 10 × freeze_qty.
-_FREEZE_QTY_2026Q2: dict[str, int] = {
+_FREEZE_QTY: dict[str, int] = {
     # Indices (NFO)
     "NIFTY": 1800,
-    "BANKNIFTY": 900,
-    "FINNIFTY": 1800,
-    "MIDCPNIFTY": 4200,
-    "NIFTYNXT50": 1800,
+    "BANKNIFTY": 600,
+    "FINNIFTY": 1200,
+    "MIDCPNIFTY": 2800,
+    "NIFTYNXT50": 600,
     # BFO
     "SENSEX": 1000,
     "BANKEX": 900,
@@ -221,7 +223,7 @@ def freeze_qty(underlying: str) -> int | None:
     enforce. Returning a conservative estimate would create false-positive
     rejects on unlisted names.
     """
-    return _FREEZE_QTY_2026Q2.get((underlying or "").upper())
+    return _FREEZE_QTY.get((underlying or "").upper())
 
 
 def max_slicable_qty(underlying: str) -> int | None:
@@ -240,16 +242,17 @@ def max_slicable_qty(underlying: str) -> int | None:
 # Lot sizes + multiples
 # -----------------------------------------------------------------------------
 
-# Current SEBI-mandated lot sizes. Refresh each quarter from NSE's
-# `NSE_FO_contract_specifications` circular. These are the post-Nov-2024
-# SEBI revision values.
-_LOT_SIZES_2026Q2: dict[str, int] = {
-    "NIFTY": 75,
+# Lot sizes from Zerodha's contract lists of 24 December 2026, which need no
+# login: https://api.kite.trade/instruments/NFO and /BFO. Refresh them when an
+# exchange changes them. SENSEX is 25 from the January 2027 contracts on. Its
+# last 2026 contracts, expiring on 31 December, still trade in lots of 20.
+_LOT_SIZES: dict[str, int] = {
+    "NIFTY": 65,
     "BANKNIFTY": 30,
-    "FINNIFTY": 65,
+    "FINNIFTY": 60,
     "MIDCPNIFTY": 120,
-    "NIFTYNXT50": 120,
-    "SENSEX": 20,
+    "NIFTYNXT50": 25,
+    "SENSEX": 25,
     "BANKEX": 30,
 }
 
@@ -257,7 +260,7 @@ _LOT_SIZES_2026Q2: dict[str, int] = {
 def lot_size(underlying: str) -> int | None:
     """Known lot size for `underlying`. None if unknown — defer to the
     /instruments dump's `lot_size` column in that case."""
-    return _LOT_SIZES_2026Q2.get((underlying or "").upper())
+    return _LOT_SIZES.get((underlying or "").upper())
 
 
 def is_valid_lot_multiple(quantity: int, lot_size_value: int) -> bool:

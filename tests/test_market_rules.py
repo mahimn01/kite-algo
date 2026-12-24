@@ -136,7 +136,7 @@ class TestFreezeQty:
         assert freeze_qty("SOMESTRANGESYMBOL") is None
 
     def test_banknifty_freeze(self) -> None:
-        assert freeze_qty("BANKNIFTY") == 900
+        assert freeze_qty("BANKNIFTY") == 600
 
     def test_sensex_freeze(self) -> None:
         assert freeze_qty("SENSEX") == 1000
@@ -144,7 +144,7 @@ class TestFreezeQty:
     def test_max_slicable_ten_times_freeze(self) -> None:
         """Post-SEBI April 2026: autoslice caps at 10 legs."""
         assert max_slicable_qty("NIFTY") == 18_000
-        assert max_slicable_qty("BANKNIFTY") == 9_000
+        assert max_slicable_qty("BANKNIFTY") == 6_000
 
     def test_max_slicable_unknown(self) -> None:
         assert max_slicable_qty("UNKNOWN") is None
@@ -155,8 +155,8 @@ class TestFreezeQty:
 # -----------------------------------------------------------------------------
 
 class TestLotSize:
-    def test_nifty_lot_75(self) -> None:
-        assert lot_size("NIFTY") == 75
+    def test_nifty_lot_65(self) -> None:
+        assert lot_size("NIFTY") == 65
 
     def test_banknifty_lot_30(self) -> None:
         assert lot_size("BANKNIFTY") == 30
@@ -317,16 +317,33 @@ class TestCheckMarketRules:
 
     def test_lot_size_mismatch_blocks(self) -> None:
         v = check_market_rules(
-            exchange="NFO", product="NRML", quantity=100,  # NIFTY lot=75
+            exchange="NFO", product="NRML", quantity=100,  # NIFTY lot=65
             underlying="NIFTY",
             when=_ist(2026, 4, 21, 12, 0),
         )
         codes = [x.code for x in v]
         assert "LOT_SIZE_MISMATCH" in codes
 
+    @pytest.mark.parametrize("exchange, underlying, lot", [
+        ("NFO", "NIFTY", 65),
+        ("NFO", "BANKNIFTY", 30),
+        ("NFO", "FINNIFTY", 60),
+        ("NFO", "MIDCPNIFTY", 120),
+        ("NFO", "NIFTYNXT50", 25),
+        ("BFO", "SENSEX", 25),
+        ("BFO", "BANKEX", 30),
+    ])
+    def test_one_lot_passes(self, exchange: str, underlying: str, lot: int) -> None:
+        v = check_market_rules(
+            exchange=exchange, product="NRML", quantity=lot,
+            underlying=underlying,
+            when=_ist(2026, 4, 21, 12, 0),
+        )
+        assert v == []
+
     def test_valid_nifty_lot_multiple_passes(self) -> None:
         v = check_market_rules(
-            exchange="NFO", product="NRML", quantity=150,  # 2 × 75
+            exchange="NFO", product="NRML", quantity=130,  # 2 × 65
             underlying="NIFTY",
             when=_ist(2026, 4, 21, 12, 0),
         )

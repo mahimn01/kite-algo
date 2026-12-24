@@ -201,7 +201,7 @@ class TestFreezeAndLot:
             )
 
     def test_lot_size_mismatch_blocks(self) -> None:
-        """NIFTY lot = 75. 100 is not a multiple → block."""
+        """NIFTY lot = 65. 100 is not a multiple → block."""
         rm = RiskManager(RiskLimits(
             max_order_quantity=1_000_000,
             max_single_order_inr=1e12,
@@ -215,7 +215,7 @@ class TestFreezeAndLot:
                 _intent(
                     instrument=_spec("NIFTY26APR24000CE", "NFO"),
                     product="NRML",
-                    quantity=100, limit_price=50,  # not a multiple of 75
+                    quantity=100, limit_price=50,  # not a multiple of 65
                 ),
                 _make_broker(), _snap_fn(),
             )
@@ -233,7 +233,7 @@ class TestFreezeAndLot:
             _intent(
                 instrument=_spec("NIFTY26APR24000CE", "NFO"),
                 product="NRML",
-                quantity=150, limit_price=50,  # 2 * 75
+                quantity=130, limit_price=50,  # 2 * 65
             ),
             _make_broker(), _snap_fn(),
         )

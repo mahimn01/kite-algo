@@ -586,10 +586,10 @@ class TestMarketRulesEnforcement:
         return parser.parse_args(base)
 
     def test_lot_size_mismatch_blocks(self, parser, monkeypatch) -> None:
-        """Non-multiple of NIFTY lot size (75) is blocked before reaching Kite."""
+        """Non-multiple of NIFTY lot size (65) is blocked before reaching Kite."""
         from kite_algo import kite_tool as kt
 
-        # Build a quantity that isn't a multiple of 75 on NIFTY NFO.
+        # Build a quantity that isn't a multiple of 65 on NIFTY NFO.
         args = parser.parse_args([
             "place", "--exchange", "NFO", "--tradingsymbol", "NIFTY26APR24000CE",
             "--transaction-type", "BUY", "--order-type", "LIMIT",
