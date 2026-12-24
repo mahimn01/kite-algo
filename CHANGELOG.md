@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12
+
+### Unreleased — order checks, walk-forward Sharpe, tool descriptions, automatic tests
+
+- **Lot sizes and quantity limits**: four of the seven index lot sizes were out of date, so `place` refused correct orders such as one lot of NIFTY (65). Four of the five NSE quantity limits were out of date too. They now match the lists Zerodha and NSE published on 24 December 2026.
+- **Repeating an order**: when Kite had taken an order and the connection then broke off, a second `place` with the same `--idempotency-key` sent the order again. It now looks for the order in today's list first.
+- **Walk-forward Sharpe**: the combined out-of-sample figure had three mistakes. It scaled daily returns as if they were hourly bars, it left out the risk-free rate, and every test window lost its first bars to warming up. On the bundled NIFTY example it read 1.92 and is now 0.25.
+- **Other figures in that example**: the overfitting check, the probabilistic and Deflated Sharpe ratios and the bootstrap now subtract the risk-free rate as well. The probability of overfitting goes from 0.39 to 0.76 and the Deflated Sharpe from 0.99 to 0.05.
+- **`tools-describe`**: every command's `description` is now its help line. It used to be the usage string. `--help` shows the line as well.
+- **Requirements**: `pyarrow` and `matplotlib`, which the backtests need, are now listed.
+- **Tests**: the `health` test no longer needs a saved login, and GitHub runs the suite on every push.
+
 ## 2026-07
 
 ### Unreleased — live-write authorization and audit integrity

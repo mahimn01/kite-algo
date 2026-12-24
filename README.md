@@ -1,135 +1,135 @@
 # kite-algo
 
-Indian-market trading system on Kite Connect (Zerodha). Sibling to [trading-algo](https://github.com/mahimn01/trading-algo), which covers US equities and crypto through Interactive Brokers. Wired for NSE, BSE, NFO, MCX, and CDS.
+kite-algo is a command line for Zerodha's Kite Connect API. It reads your account, fetches prices, works out option Greeks and places orders. There are 68 commands. Answers can come as JSON, and one command describes all the others to an AI agent.
 
-The project includes the read-only data surface, guarded order routing,
-strategy engine, risk manager, OMS, persistence, reconciliation, and a
-deterministic simulator/backtesting stack.
+It covers NSE, BSE, NFO, BFO, MCX and CDS. Orders are off until you change three settings, and each order also needs a `--yes`.
 
-## Quickstart
+## Try it without an account
+
+You need Python 3.11 or newer.
 
 ```bash
+git clone https://github.com/mahimn01/kite-algo.git
+cd kite-algo
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+```
 
-cp .env.example .env
-# fill in KITE_API_KEY and KITE_API_SECRET
+The option calculator works offline. This prices a NIFTY 25,200 call with the index at 25,000, five days to go and volatility at 13%:
 
+```bash
+python -m kite_algo.kite_tool calc-price --spot 25000 --strike 25200 --dte 5 --iv 13 --right CE
+```
+
+```
+delta     gamma     iv    iv_pct  price      rho       theta       vega
+--------  --------  ----  ------  ---------  --------  ----------  ---------
+0.323633  0.000945  0.13  13.0    79.688111  1.097415  -15.093504  10.512973
+```
+
+`calc-iv` goes the other way, from a price to the volatility behind it.
+
+## Connect your account
+
+1. Create an app at [developers.kite.trade](https://developers.kite.trade/apps) and set its redirect URL to `http://127.0.0.1:5000/`.
+2. Run `cp .env.example .env` and fill in `KITE_API_KEY` and `KITE_API_SECRET`.
+3. Log in and look around:
+
+```bash
 python -m kite_algo.kite_tool login
-python -m kite_algo.kite_tool margins
+python -m kite_algo.kite_tool holdings
 python -m kite_algo.kite_tool ltp --symbols NSE:RELIANCE,NSE:INFY
 ```
 
-Every command supports `--format json|csv|table`.
+Zerodha's free Personal plan covers orders, alerts, margins and your portfolio. Live and past prices need the Connect plan, which costs ₹500 a month per app ([Zerodha's prices](https://support.zerodha.com/category/trading-and-markets/general-kite/kite-api/articles/what-are-the-charges-for-kite-apis)).
 
-## Kite vs IBKR (the gotchas)
+Kite ends every session between 06:45 and 07:30 IST and has no way to renew one, so you log in once a day. You sign in on Zerodha's own page, and the tool catches the answer on your computer, the way `gh auth login` does. [docs/LOGIN.md](docs/LOGIN.md) explains how to log in from another computer or a phone.
 
-| Topic | IBKR | Kite |
-|---|---|---|
-| Session | Persistent while TWS/Gateway runs | Token rotates ~6am IST daily, OAuth re-login each morning |
-| Historical statements | Flex Web Service, 365 days | None, pull from Console web UI CSV |
-| Live data | Single call for snap + stream | REST `/quote` for snapshots, KiteTicker WebSocket for streaming |
-| Greeks | From API | Compute locally with Black-Scholes |
-| Rate limits | ~50 req/s | Separate buckets: quote 1/s, historical 3/s, general 10/s, orders 10/s + 200/min + 3000/day |
-| Instruments | Live lookup | 70MB CSV dump refreshed daily ~8:30am IST |
-| Product types | Margin vs cash | `CNC` (delivery), `MIS` (intraday, auto-square 15:20), `NRML` (F&O carry) |
-| Market hours | US 09:30–16:00 ET | NSE 09:15–15:30 IST, MCX 09:00–23:30 IST, CDS 09:00–17:00 IST |
+## Commands
 
-## kite_tool commands
+Add `--help` to any of them. `--format` takes `json`, `csv` or `table`.
 
 | Group | Commands |
 |---|---|
-| Auth | `login`, `profile`, `session`, `logout` |
-| Account | `margins`, `holdings`, `positions`, `orders`, `trades`, `order-history`, `order-trades` |
-| Quotes | `ltp` (fastest, up to 500 symbols), `ohlc`, `quote` (full depth + OI), `stream` (WebSocket ticks) |
-| Historical | `history`, `instruments`, `search` |
-| Options | `chain` (with locally computed Greeks), `option-quote`, `expiries` |
-| Orders (gated) | `place`, `cancel`, `modify`, `cancel-all` |
-| GTT | `gtt-list`, `gtt-get`, `gtt-create`, `gtt-modify`, `gtt-delete` |
-| Margin calc | `margin-calc`, `basket-margin` |
-| Mutual funds | `mf-holdings`, `mf-orders`, `mf-sips` |
+| Session | `login`, `logout`, `session`, `profile`, `health`, `status`, `time` |
+| Account | `margins`, `holdings`, `positions`, `portfolio`, `pnl`, `convert-position` |
+| Prices | `ltp`, `ohlc`, `quote`, `depth`, `stream`, `tail-ticks`, `history`, `watch` |
+| Instruments | `instruments`, `search`, `contract` |
+| Options | `expiries`, `chain`, `option-quote`, `calc-price`, `calc-iv` |
+| Orders | `place`, `modify`, `cancel`, `cancel-all`, `orders`, `open-orders`, `trades`, `order-history`, `order-trades` |
+| Orders with several legs | `group-start`, `group-status`, `group-cancel` |
+| Margin needed | `margin-calc`, `basket-margin` |
+| GTT (orders that wait for a price) | `gtt-list`, `gtt-get`, `gtt-create`, `gtt-modify`, `gtt-delete` |
+| Alerts | `alerts-list`, `alerts-get`, `alerts-create`, `alerts-modify`, `alerts-delete`, `alerts-history` |
+| Mutual funds | `mf-holdings`, `mf-orders`, `mf-sips`, `mf-instruments`, `mf-place`, `mf-cancel`, `mf-sip-create`, `mf-sip-modify`, `mf-sip-cancel` |
+| Safety and records | `halt`, `resume`, `events`, `reconcile` |
+| For AI agents | `tools-describe` |
 
-## Safety rails
+Kite doesn't send Greeks, so `chain` and `option-quote` work them out with the Black-Scholes formula. [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) has examples for most commands.
 
-Same layered pattern as trading-algo. Both `TRADING_ALLOW_LIVE=true` and
-`TRADING_LIVE_ENABLED=true` are required, while `TRADING_DRY_RUN` must be
-false. `TRADING_DRY_RUN=true` forces `place` into margin-preview mode and
-blocks every other write. Every write command requires `--yes`; when
-`TRADING_CONFIRM_TOKEN_REQUIRED=true`, `--confirm-token` must also match
-`TRADING_ORDER_TOKEN`. `cancel-all` and `convert-position` have additional,
-operation-specific acknowledgements.
-
-Full safety model in `docs/SAFETY.md`.
-
-## Daily auth flow
-
-Kite's access token expires daily between **06:45–07:30 IST**. No refresh tokens.
-
-`python -m kite_algo.kite_tool login` supports three modes — local listener (default), remote SSH-tunneled listener, and paste fallback. Full recipes (including how to log in without being at your trading machine) in [`docs/LOGIN.md`](docs/LOGIN.md).
-
-Quick version:
+## Use it from an AI agent
 
 ```bash
-# Default — binds 127.0.0.1:5000, catches Kite's 302 automatically.
-# Your app profile at developers.kite.trade must register http://127.0.0.1:5000/.
-python -m kite_algo.kite_tool login
-
-# Logging in from your laptop while the trading box is remote:
-ssh -L 5000:127.0.0.1:5000 user@trading-box
-# then on the trading box:
-python -m kite_algo.kite_tool login
-# open the printed URL in your laptop's browser → the SSH tunnel delivers
-# the callback to the trading box's listener.
-
-# Paste fallback when the listener can't be reached:
-python -m kite_algo.kite_tool login --paste
+python -m kite_algo.kite_tool tools-describe --format json
 ```
 
-Don't try to automate the sign-in itself with Selenium + TOTP. It's fragile, defeats 2FA, is against Zerodha's ToS, and is the thing Zerodha has banned API keys for. The listener above is NOT credential automation — you still sign in manually; we just catch the OAuth callback, the same way `gh auth login` does.
+This prints a `name`, a `description` and an `input_schema` for every command, which are the three things a tool needs in the Claude API. They are read from the program's own command list each time.
 
-## Env
+Three more options help when a program is typing the commands:
 
-Minimum needed, full list in `.env.example`.
+- `--explain` says what a command would do, what it needs first and whether it can be undone. It never contacts Kite. So far that is written for 23 of the 68 commands, `place` among them.
+- `--idempotency-key` on `place` makes a repeat safe. If the first try finished, the same key returns the first answer and sends nothing. If the connection broke off, it looks for the order in today's list before it sends anything.
+- `--summary` and `--fields` cut long answers down.
+
+## Orders are off by default
+
+An order goes out only when all of this is true:
+
+- `.env` has `TRADING_ALLOW_LIVE=true`, `TRADING_LIVE_ENABLED=true` and `TRADING_DRY_RUN=false`. Out of the box all three are the other way round.
+- The command has `--yes`.
+- Nobody has run `halt`. It blocks everything that changes your account, cancelling included, until `resume --confirm-resume`.
+- The order passes checks for market hours and, for seven index contracts such as NIFTY and SENSEX, for lot size and the exchange's quantity limit. Up to ten times that limit it only warns. `--skip-market-rules` turns these off.
+
+While `TRADING_DRY_RUN` is on, `place` shows the margin the order would need and stops there. Kite has no practice accounts, so the first order you let through uses real money.
+
+Since 1 April 2026 Zerodha takes API orders only from a fixed IP address that you've registered with them. Reading works from anywhere ([Zerodha's page on this](https://support.zerodha.com/category/trading-and-markets/general-kite/kite-api/articles/static-ip)).
+
+Each command you run adds a line to `data/audit/` on your computer, with keys and tokens removed. [docs/SAFETY.md](docs/SAFETY.md) has the full list of checks.
+
+## Strategies and backtests
+
+`python -m kite_algo run --strategy your_module:YourClass` runs a strategy in a loop with risk limits and order tracking. With `TRADING_BROKER=sim` and `TRADING_DRY_RUN=false` the orders go to a simulator. It fills a limit order at your price and any other order at ₹100, so it only shows that your code runs.
+
+`kite_algo/backtest` tests a strategy on past prices. It charges Indian taxes and fees and checks whether a good result could be luck. The repo has one worked example, with 11 years of hourly NIFTY prices. It needs no account and takes about 20 seconds:
 
 ```bash
-KITE_API_KEY=...
-KITE_API_SECRET=...
-TRADING_BROKER=kite
-TRADING_ALLOW_LIVE=false
-TRADING_DRY_RUN=true
+python -m scripts.backtest.run_jaimin_backtest
 ```
 
-## Status
+The example buys NIFTY futures when the SuperTrend indicator turns green above the 200-period average, and sells when it turns red. From 2015 to April 2026 that made 4.9% a year, and the worst drop was 8%. Holding one lot in the same ₹10 lakh account made 7.1% a year with a worst drop of 27%. The index itself grew 9.9% a year and fell 38.5% at its worst. The test sets the risk-free rate at 6.5%, so the rule didn't pay for its risk.
 
-| Component | Status |
-|---|---|
-| Package skeleton + config | done |
-| `kite_tool` CLI parser (68 subcommands) | done |
-| Auth + daily-rotation login flow | done |
-| Read-only commands (profile, margins, holdings, quotes, history, chain, ...) | done |
-| `KiteBroker` adapter (read + write) | done |
-| Order placement (validated, idempotent, rate-limited) | done |
-| GTT commands (list/get/create/modify/delete, single + OCO) | done |
-| WebSocket streaming (with `--buffer-to` + `tail-ticks`) | done |
-| Options chain with local BSM Greeks | done |
-| Engine / OMS / Risk / Persistence | done |
-| Kill switch (`halt` / `resume`) | done |
-| Structured envelope + exit-code taxonomy | done |
-| Redacted local audit log (`data/audit/*.jsonl`) + `events` | done |
-| Multi-leg transaction groups + `reconcile` | done |
-| Alerts API (raw HTTP) | done |
-| Instruments cache (daily dump, atomic writes) | done |
-| Market-hours + freeze-qty + lot-size + MIS-cutoff guards | done |
-| `market_protection` plumbed (SEBI April 2026) | done |
-| `status`, `watch`, `time`, `tools-describe` agent commands | done |
-| `--idempotency-key` crash-safe replay cache | done |
-| Strategies (agent-driven; no in-repo strategies) | out of scope |
-| Backtesting | out of scope |
-| Automated regression suite | done |
+The two options studies next to it price options with a formula, because Kite deletes old option prices. Treat their results as rough.
 
-## Related
+## Coming from Interactive Brokers
 
-- [trading-algo](https://github.com/mahimn01/trading-algo), the IBKR sibling
-- [Kite Connect API docs](https://kite.trade/docs/connect/v3/)
-- [pykiteconnect](https://github.com/zerodha/pykiteconnect), official Python SDK
+| | Interactive Brokers | Kite |
+|---|---|---|
+| Session | Lasts while TWS or Gateway runs | Ends every morning, and you log in again |
+| Past statements | Flex Web Service | Download from the Console website |
+| Greeks | Sent by the API | Worked out here |
+| Limits | About 50 requests a second | Quotes 1 a second, history 3, orders 10 (200 a minute, 3,000 a day), the rest 10 |
+| Finding a contract | Live lookup | One large list, refreshed every morning |
+| Product types | Margin or cash | `CNC` for delivery, `MIS` for the same day (closed for you at 15:20), `NRML` for futures and options |
+
+[trading-algo](https://github.com/mahimn01/trading-algo) is the same idea for Interactive Brokers.
+
+## Tests
+
+```bash
+python -m pytest -q
+```
+
+The tests use made-up answers from Kite, so they need no account.
+
+kite-algo is a personal project and isn't made or endorsed by Zerodha.
