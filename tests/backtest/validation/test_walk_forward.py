@@ -96,7 +96,7 @@ def test_aggregate_sharpe_is_measured_like_every_other_sharpe() -> None:
     # Hourly bars (1,750 a year) but daily returns: only the days may be annualised.
     idx = pd.date_range("2022-01-03", periods=300, freq="D")
     df = pd.DataFrame({"x": np.random.default_rng(1).normal(0.5, 5.0, size=300)}, index=idx)
-    cfg = BacktestConfig(bars_per_year=1750.0)
+    cfg = BacktestConfig(bars_per_year=1750.0, warmup_bars=0)
     runs: list[BacktestResults] = []
 
     def run(window: pd.DataFrame, strategy: object, config: BacktestConfig) -> BacktestResults:
@@ -112,6 +112,29 @@ def test_aggregate_sharpe_is_measured_like_every_other_sharpe() -> None:
     only_test_run = runs[-1]
     expected = compute_metrics([], only_test_run.equity_curve, only_test_run.daily_results, cfg)
     assert res.aggregate_test_sharpe == pytest.approx(expected.sharpe)
+
+
+def test_warm_up_bars_come_from_before_the_test_window() -> None:
+    idx = pd.date_range("2022-01-03", periods=300, freq="D")
+    df = pd.DataFrame({"x": np.random.default_rng(1).normal(0.5, 5.0, size=300)}, index=idx)
+    cfg = BacktestConfig(warmup_bars=50)
+
+    def run(window: pd.DataFrame, strategy: object, config: BacktestConfig) -> BacktestResults:
+        # Like the real engine, this can't trade in its first warmup_bars bars.
+        window = window.copy()
+        window.iloc[: config.warmup_bars] = 0.0
+        return _fake_run(window, strategy, config)
+
+    wfv = WalkForwardValidator(
+        train_window_days=200, test_window_days=60, step_days=60, purge_days=2, embargo_days=0,
+    )
+    res = wfv.run(df, _strategy_factory, cfg, run)
+
+    (w,) = res.windows
+    whole_window = _fake_run(df.loc[w.test_start : w.test_end], None, cfg)
+    expected = compute_metrics([], whole_window.equity_curve, whole_window.daily_results, cfg)
+    assert res.aggregate_test_sharpe == pytest.approx(expected.sharpe)
+    assert w.test_metrics.sharpe == pytest.approx(expected.sharpe)
 
 
 def test_walk_forward_anchored_keeps_train_start_fixed() -> None:

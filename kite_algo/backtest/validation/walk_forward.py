@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from kite_algo.backtest.metrics import compute_metrics
 from kite_algo.backtest.models import (
     BacktestConfig,
     BacktestMetrics,
@@ -121,10 +122,22 @@ class WalkForwardValidator:
                 k += 1
                 continue
 
+            # The engine doesn't trade in its first `warmup_bars` bars, so give
+            # it bars from before the test window and score only the window.
+            first = df.index.searchsorted(test_start)
+            test_slice = df.iloc[max(0, first - config.warmup_bars):].loc[:test_end]
+
             train_strategy = strategy_factory()
             test_strategy = strategy_factory()
             train_results = run_backtest_fn(train_slice, train_strategy, config)
             test_results = run_backtest_fn(test_slice, test_strategy, config)
+            test_days = [d for d in test_results.daily_results if d.d >= test_start.date()]
+            test_metrics = compute_metrics(
+                trades=test_results.trades,
+                equity_curve=[p for p in test_results.equity_curve if p.ts >= test_start],
+                daily_results=test_days,
+                config=config,
+            )
 
             windows.append(
                 WalkForwardWindow(
@@ -134,13 +147,13 @@ class WalkForwardValidator:
                     test_start=test_start,
                     test_end=test_end,
                     train_metrics=train_results.metrics,
-                    test_metrics=test_results.metrics,
+                    test_metrics=test_metrics,
                 )
             )
             train_sharpes.append(train_results.metrics.sharpe)
-            test_sharpes.append(test_results.metrics.sharpe)
+            test_sharpes.append(test_metrics.sharpe)
 
-            test_daily = test_results.daily_returns
+            test_daily = np.array([d.daily_return for d in test_days], dtype=np.float64)
             if test_daily.size > 0:
                 pooled_oos_returns.append(test_daily)
                 # Compounded gain for CAGR pooling.
