@@ -25,7 +25,6 @@ from kite_algo.market_rules import (
     lot_size,
     market_close_time,
     market_open_time,
-    max_slicable_qty,
     mis_cutoff_for,
     mis_status,
     next_weekly_expiry,
@@ -141,14 +140,6 @@ class TestFreezeQty:
 
     def test_sensex_freeze(self) -> None:
         assert freeze_qty("SENSEX") == 1000
-
-    def test_max_slicable_ten_times_freeze(self) -> None:
-        """Post-SEBI April 2026: autoslice caps at 10 legs."""
-        assert max_slicable_qty("NIFTY") == 18_000
-        assert max_slicable_qty("BANKNIFTY") == 6_000
-
-    def test_max_slicable_unknown(self) -> None:
-        assert max_slicable_qty("UNKNOWN") is None
 
 
 # -----------------------------------------------------------------------------
@@ -321,27 +312,34 @@ class TestCheckMarketRules:
         assert "MIS_APPROACHING_CUTOFF" in codes
         assert all(x.severity != "error" for x in v)
 
-    def test_freeze_qty_exceeds_single_order_warns(self) -> None:
+    @pytest.mark.parametrize("underlying, quantity, allowed", [
+        ("NIFTY", 1755, True),       # 27 lots, the limit is 1800
+        ("NIFTY", 1820, False),      # 28 lots
+        ("BANKNIFTY", 600, True),    # exactly the limit
+        ("BANKNIFTY", 630, False),
+    ])
+    def test_order_above_the_exchange_limit_is_refused(
+        self, underlying: str, quantity: int, allowed: bool,
+    ) -> None:
         v = check_market_rules(
-            exchange="NFO", product="NRML", quantity=2000,
-            underlying="NIFTY",
-            when=_ist(2026, 4, 21, 12, 0),
+            exchange="NFO", product="NRML", quantity=quantity, underlying=underlying,
+            when=_ist(2026, 12, 24, 12, 0),
         )
-        # 2000 > 1800 (single-order freeze), but < 18000 (autoslice ceiling)
-        codes = [x.code for x in v]
-        assert "FREEZE_QTY_AUTOSLICE" in codes
-        assert all(x.severity != "error" for x in v if x.code == "FREEZE_QTY_AUTOSLICE")
+        assert [(x.code, x.severity) for x in v] == (
+            [] if allowed else [("FREEZE_QTY_EXCEEDED", "error")]
+        )
 
-    def test_freeze_qty_exceeds_autoslice_blocks(self) -> None:
-        v = check_market_rules(
-            exchange="NFO", product="NRML", quantity=20_000,
-            underlying="NIFTY",
-            when=_ist(2026, 4, 21, 12, 0),
+    def test_refusal_names_the_limit_and_the_largest_order(self) -> None:
+        [violation] = check_market_rules(
+            exchange="NFO", product="NRML", quantity=6500, underlying="NIFTY",
+            when=_ist(2026, 12, 24, 12, 0),
         )
-        # 20_000 > 18_000 autoslice ceiling
-        codes = [x.code for x in v]
-        assert "FREEZE_QTY_EXCEEDED" in codes
-        assert any(x.severity == "error" for x in v if x.code == "FREEZE_QTY_EXCEEDED")
+        assert violation.message == (
+            "quantity 6500 is above the exchange's limit of 1800 for one NIFTY order (as of 24 "
+            "December 2026). This tool doesn't split orders, so send several of at most 1755. If "
+            "the limit has been raised since, --skip-market-rules skips this check, together with "
+            "the ones for trading hours and lot size."
+        )
 
     def test_lot_size_mismatch_blocks(self) -> None:
         v = check_market_rules(

@@ -827,6 +827,24 @@ class TestMarketRulesEnforcement:
             base += [f"--{k.replace('_', '-')}", str(v)]
         return parser.parse_args(base)
 
+    @pytest.fixture
+    def sent(self, monkeypatch) -> list[int]:
+        """The quantities that `place` sends, with the market open."""
+        from kite_algo import kite_tool as kt, market_rules as mr
+
+        sent: list[int] = []
+
+        class FakePlacer:
+            def __init__(self, *a, **kw): pass
+            def place(self, **kwargs):
+                sent.append(kwargs["quantity"])
+                return "ORD_X"
+
+        monkeypatch.setattr(kt, "_new_client", lambda: object())
+        monkeypatch.setattr(kt, "IdempotentOrderPlacer", FakePlacer)
+        monkeypatch.setattr(mr, "is_market_open", lambda *a, **kw: True)
+        return sent
+
     def test_lot_size_mismatch_blocks(self, parser, monkeypatch) -> None:
         """Non-multiple of NIFTY lot size (65) is blocked before reaching Kite."""
         from kite_algo import kite_tool as kt
@@ -862,26 +880,14 @@ class TestMarketRulesEnforcement:
         ("NFO", "NIFTYFPI27JANFUT", 1100, 0),   # an index of its own, not NIFTY
     ])
     def test_lot_size_of_the_contract_is_used(
-        self, parser, monkeypatch, exchange: str, symbol: str, quantity: int, rc: int,
+        self, parser, sent, exchange: str, symbol: str, quantity: int, rc: int,
     ) -> None:
-        from kite_algo import kite_tool as kt, market_rules as mr
+        from kite_algo import kite_tool as kt
 
         kt._save_cached_instruments("NFO", [
             {"tradingsymbol": "HDFCBANK26DECFUT", "lot_size": 650},
             {"tradingsymbol": "HDFCBANK27JANFUT", "lot_size": 750},
         ])
-        sent: list[int] = []
-
-        class FakePlacer:
-            def __init__(self, *a, **kw): pass
-            def place(self, **kwargs):
-                sent.append(kwargs["quantity"])
-                return "ORD_X"
-
-        monkeypatch.setattr(kt, "_new_client", lambda: object())
-        monkeypatch.setattr(kt, "IdempotentOrderPlacer", FakePlacer)
-        monkeypatch.setattr(mr, "is_market_open", lambda *a, **kw: True)
-
         args = parser.parse_args([
             "place", "--exchange", exchange, "--tradingsymbol", symbol,
             "--transaction-type", "BUY", "--order-type", "LIMIT",
@@ -890,6 +896,29 @@ class TestMarketRulesEnforcement:
         ])
         assert kt.cmd_place(args) == rc
         assert sent == ([quantity] if rc == 0 else [])
+
+    @pytest.mark.parametrize("quantity, extra, rc", [
+        (1755, [], 0),    # 27 lots, the limit is 1800
+        (1820, [], 1),
+        (1820, ["--skip-market-rules"], 0),
+        # The exchange gets an iceberg order in parts, so the limit counts for one part.
+        (3510, ["--variety", "iceberg", "--iceberg-legs", "2", "--iceberg-quantity", "1755"], 0),
+        (3640, ["--variety", "iceberg", "--iceberg-legs", "2", "--iceberg-quantity", "1820"], 1),
+    ])
+    def test_order_above_the_exchange_limit_is_refused(
+        self, parser, sent, capsys, quantity: int, extra: list[str], rc: int,
+    ) -> None:
+        from kite_algo import kite_tool as kt
+
+        args = parser.parse_args([
+            "place", "--exchange", "NFO", "--tradingsymbol", "NIFTY27JAN26000CE",
+            "--transaction-type", "BUY", "--order-type", "LIMIT",
+            "--quantity", str(quantity), "--product", "NRML", "--price", "50",
+            "--yes", *extra,
+        ])
+        assert kt.cmd_place(args) == rc
+        assert sent == ([quantity] if rc == 0 else [])
+        assert ("send several of at most 1755" in capsys.readouterr().err) == (rc == 1)
 
     def test_skip_flag_bypasses_rules(self, parser, monkeypatch) -> None:
         """--skip-market-rules lets obviously bad orders through to the broker

@@ -178,27 +178,26 @@ class TestDailyLoss:
 
 
 class TestFreezeAndLot:
-    def test_nifty_freeze_blocked_above_ceiling(self, rm) -> None:
-        """NIFTY freeze × 10 = 18_000. 20_000 → blocked."""
-        # Use a fresh RM with big single-order-INR cap so freeze-qty is
-        # the thing that fires.
+    @pytest.mark.parametrize("quantity, check_limit, allowed", [
+        (1755, True, True),     # 27 lots, the limit is 1800
+        (1820, True, False),
+        (1820, False, True),
+    ])
+    def test_order_above_the_exchange_limit_is_refused(
+        self, quantity: int, check_limit: bool, allowed: bool,
+    ) -> None:
         rm = RiskManager(RiskLimits(
-            max_order_quantity=1_000_000,
-            max_single_order_inr=1e12,
-            max_notional_exposure_inr=1e12,
-            max_abs_position_per_symbol=1_000_000,
-            respect_mis_cutoff=False, respect_market_hours=False,
-            respect_freeze_qty=True, respect_lot_size=False,
+            respect_mis_cutoff=False, respect_market_hours=False, respect_freeze_qty=check_limit,
         ))
-        with pytest.raises(RiskViolation, match="FREEZE_QTY_EXCEEDED"):
-            rm.validate(
-                _intent(
-                    instrument=_spec("NIFTY26APR24000CE", "NFO"),
-                    product="NRML",
-                    quantity=20_000, limit_price=50,
-                ),
-                _make_broker(), _snap_fn(),
-            )
+        intent = _intent(
+            instrument=_spec("NIFTY26DEC24000CE", "NFO"),
+            product="NRML", quantity=quantity, limit_price=50,
+        )
+        if allowed:
+            rm.validate(intent, _make_broker(), _snap_fn())
+        else:
+            with pytest.raises(RiskViolation, match="FREEZE_QTY_EXCEEDED.*at most 1755"):
+                rm.validate(intent, _make_broker(), _snap_fn())
 
     def test_lot_size_mismatch_blocks(self) -> None:
         """NIFTY lot = 65. 100 is not a multiple → block."""

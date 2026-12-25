@@ -2897,7 +2897,8 @@ def cmd_place(args: argparse.Namespace) -> int:
         violations = check_market_rules(
             exchange=args.exchange,
             product=args.product,
-            quantity=args.quantity,
+            # The exchange gets an iceberg order in parts, each as an order of its own.
+            quantity=args.iceberg_quantity or args.quantity,
             tradingsymbol=args.tradingsymbol,
             underlying=underlying_of(args.exchange, args.tradingsymbol),
             contract_lot_size=_listed_lot_size(args.exchange, args.tradingsymbol),

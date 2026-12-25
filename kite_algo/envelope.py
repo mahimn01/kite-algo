@@ -31,8 +31,8 @@ Why this shape:
 - `meta.parent_request_id` supports nested agent workflows — if the parent
   agent sets `KITE_PARENT_REQUEST_ID=...` in the subprocess env, the child
   inherits and every action traces back to the parent turn.
-- `warnings` is an array (not a single string) because multiple market-rule
-  warnings can fire on one order (e.g. MIS near cutoff + freeze-qty autoslice).
+- `warnings` is an array (not a single string) because several can apply to one
+  command.
 
 Streaming commands (`stream`, future `tail-ticks`) bypass the envelope —
 they emit one JSON object per line (NDJSON). The envelope is for

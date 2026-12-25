@@ -27,11 +27,11 @@ from kite_algo.broker.base import AccountSnapshot, Broker, MarketDataSnapshot, P
 from kite_algo.instruments import InstrumentSpec
 from kite_algo.market_rules import (
     check_market_rules,
-    freeze_qty,
     is_valid_lot_multiple,
     lot_size,
     mis_status,
     now_ist,
+    too_large_for_one_order,
     underlying_of,
 )
 from kite_algo.orders import TradeIntent
@@ -254,21 +254,15 @@ class RiskManager:
         if inst.exchange not in ("NFO", "BFO"):
             return
         underlying = _underlying_for(inst)
+        # If the intent carries the contract's own lot size, prefer it.
+        ls = inst.lot_size or lot_size(underlying, inst.symbol)
 
         if self._limits.respect_freeze_qty:
-            fq = freeze_qty(underlying)
-            if fq is not None:
-                ceiling = fq * 10  # autoslice cap post-SEBI April 2026
-                if intent.quantity > ceiling:
-                    raise RiskViolation(
-                        "FREEZE_QTY_EXCEEDED",
-                        f"quantity {intent.quantity} exceeds {underlying} "
-                        f"freeze×10 ceiling ({fq}×10={ceiling})",
-                    )
+            too_large = too_large_for_one_order(intent.quantity, underlying, ls)
+            if too_large:
+                raise RiskViolation("FREEZE_QTY_EXCEEDED", too_large)
 
         if self._limits.respect_lot_size:
-            # If the intent carries the contract's own lot size, prefer it.
-            ls = inst.lot_size or lot_size(underlying, inst.symbol)
             if ls is not None and not is_valid_lot_multiple(intent.quantity, ls):
                 raise RiskViolation(
                     "LOT_SIZE_MISMATCH",

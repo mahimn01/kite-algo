@@ -188,9 +188,10 @@ def mis_status(exchange: str, when: datetime | None = None) -> str:
 # https://nsearchives.nseindia.com/content/fo/NSE_FO_contract_24122026.csv.gz
 # The BSE and stock values are older and were not checked against it.
 #
-# An agent placing F&O orders should compare against `freeze_qty(underlying)`
-# — Kite splits via `autoslice`, but autoslice is capped at 10 slices
-# post-SEBI, so ceiling = 10 × freeze_qty.
+# Kite splits a larger order only if it is sent with `autoslice`. This tool never
+# does that, because such an order can end with only some of its parts placed.
+# So a larger order is refused here.
+_FREEZE_QTY_DATE = "24 December 2026"
 _FREEZE_QTY: dict[str, int] = {
     # Indices (NFO)
     "NIFTY": 1800,
@@ -227,16 +228,19 @@ def freeze_qty(underlying: str | None) -> int | None:
     return _FREEZE_QTY.get((underlying or "").upper())
 
 
-def max_slicable_qty(underlying: str) -> int | None:
-    """Maximum quantity a single `place` can handle via autoslice.
-
-    Post-SEBI April 2026: autoslice splits into up to 10 legs, each at most
-    `freeze_qty`. Returns None when the underlying isn't known.
-    """
-    fq = freeze_qty(underlying)
-    if fq is None:
+def too_large_for_one_order(
+    quantity: int, underlying: str | None, lot: int | None,
+) -> str | None:
+    """Why the exchange doesn't take `quantity` in one order. None if it does or
+    if its limit is unknown."""
+    limit = freeze_qty(underlying)
+    if limit is None or quantity <= limit:
         return None
-    return fq * 10
+    return (
+        f"quantity {quantity} is above the exchange's limit of {limit} for one {underlying} "
+        f"order (as of {_FREEZE_QTY_DATE}). This tool doesn't split orders, so send several "
+        f"of at most {limit - limit % (lot or 1)}."
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -429,28 +433,16 @@ def check_market_rules(
                 "warn",
             ))
 
-    if underlying:
-        fq = freeze_qty(underlying)
-        if fq is not None and quantity > fq:
-            max_with_slice = max_slicable_qty(underlying)
-            if max_with_slice is not None and quantity > max_with_slice:
-                out.append(MarketRuleViolation(
-                    "FREEZE_QTY_EXCEEDED",
-                    f"quantity {quantity} exceeds {underlying} freeze×10 ceiling "
-                    f"({fq} × 10 = {max_with_slice}). Kite autoslice cannot split "
-                    f"beyond 10 legs post-SEBI April 2026.",
-                    "error",
-                ))
-            else:
-                out.append(MarketRuleViolation(
-                    "FREEZE_QTY_AUTOSLICE",
-                    f"quantity {quantity} exceeds single-order freeze "
-                    f"({underlying} = {fq}); Kite will autoslice into "
-                    f"{-(-quantity // fq)} legs.",
-                    "warn",
-                ))
-
     ls = contract_lot_size or lot_size(underlying, tradingsymbol)
+    too_large = too_large_for_one_order(quantity, underlying, ls)
+    if too_large:
+        out.append(MarketRuleViolation(
+            "FREEZE_QTY_EXCEEDED",
+            f"{too_large} If the limit has been raised since, --skip-market-rules skips this "
+            f"check, together with the ones for trading hours and lot size.",
+            "error",
+        ))
+
     if ls is not None and not is_valid_lot_multiple(quantity, ls):
         out.append(MarketRuleViolation(
             "LOT_SIZE_MISMATCH",
