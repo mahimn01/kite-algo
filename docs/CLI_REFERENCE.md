@@ -781,7 +781,9 @@ for. Without an `--idempotency-key` the tool can't tell a repeat from a new
 order, so repeating the command sends it straight away.
 
 The `run` loop can't ask you, so it sets a halt with the order in the reason.
-Look for the order, then run `resume --confirm-resume`.
+Look for the order, then run `resume --confirm-resume`. The strategy isn't told
+whether the order went through. If it did, make sure before you resume that the
+strategy doesn't ask for it again.
 
 ### 429 Too Many Requests
 **Cause**: rate limit exceeded.
