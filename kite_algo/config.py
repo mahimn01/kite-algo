@@ -19,6 +19,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+# The tool keeps its own files in the repository, so that every command finds
+# the same halt, login and order records from whichever folder it is started.
+DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+
 
 # -----------------------------------------------------------------------------
 # .env loader (minimal, no dotenv dependency required at import time)
@@ -162,7 +166,7 @@ def atomic_write_text(path: Path, data: str, *, mode: int = 0o600) -> None:
 # Session file (stores the daily-rotating access token)
 # -----------------------------------------------------------------------------
 
-DEFAULT_SESSION_PATH = Path("data/session.json")
+DEFAULT_SESSION_PATH = DATA_DIR / "session.json"
 
 
 def session_path() -> Path:

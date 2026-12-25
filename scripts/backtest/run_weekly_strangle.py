@@ -40,7 +40,7 @@ import pandas as pd
 
 from kite_algo.backtest.costs import IndianCostModel
 from kite_algo.backtest.options_synth import price_at, strike_at_delta, years_to_expiry
-from kite_algo.config import KiteConfig
+from kite_algo.config import KiteConfig, session_path
 from kite_algo.kite_tool import _import_kiteconnect
 
 LOT = 65
@@ -51,7 +51,7 @@ R = 0.065
 def _client():
     cfg = KiteConfig.from_env()
     kc = _import_kiteconnect()
-    sess = json.load(open("data/session.json"))
+    sess = json.load(open(session_path()))
     client = kc(api_key=cfg.api_key)
     client.set_access_token(sess["access_token"])
     return client

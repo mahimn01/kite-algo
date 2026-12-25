@@ -30,8 +30,9 @@ from __future__ import annotations
 import logging
 import os
 import re
-from pathlib import Path
 from typing import Any, Iterable
+
+from kite_algo.config import session_path
 
 REDACTED = "***REDACTED***"
 
@@ -102,7 +103,7 @@ def known_secrets() -> list[str]:
     # Session file can also contain access_token, public_token, request_token.
     try:
         import json
-        sess_path = Path(os.getenv("KITE_SESSION_PATH") or "data/session.json")
+        sess_path = session_path()
         if sess_path.exists():
             sess = json.loads(sess_path.read_text(encoding="utf-8") or "{}")
             for k in ("access_token", "public_token", "refresh_token", "request_token"):

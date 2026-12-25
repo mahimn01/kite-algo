@@ -46,10 +46,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
+from kite_algo.config import DATA_DIR
 from kite_algo.envelope import new_request_id
 
 
-DEFAULT_PATH = Path("data/idempotency.sqlite")
+DEFAULT_PATH = DATA_DIR / "idempotency.sqlite"
 
 
 _SCHEMA = """

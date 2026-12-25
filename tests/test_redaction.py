@@ -13,6 +13,7 @@ import logging
 
 import pytest
 
+from kite_algo.config import save_session
 from kite_algo.redaction import (
     REDACTED,
     install_logging_filter,
@@ -205,6 +206,13 @@ class TestKnownSecrets:
         monkeypatch.setenv("KITE_SESSION_PATH", str(sess))
         secrets = known_secrets()
         assert "session_tok_abcdef1234567890" in secrets
+
+    @pytest.mark.parametrize("setting", ["", "~/mine.json"])
+    def test_reads_the_session_that_login_saved(self, setting, monkeypatch, tmp_path) -> None:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("KITE_SESSION_PATH", setting)
+        save_session({"access_token": "session_tok_abcdef1234567890"})
+        assert "session_tok_abcdef1234567890" in known_secrets()
 
     def test_missing_session_no_crash(self, monkeypatch, tmp_path) -> None:
         monkeypatch.setenv("KITE_SESSION_PATH", str(tmp_path / "nope.json"))

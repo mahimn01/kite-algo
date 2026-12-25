@@ -41,8 +41,8 @@ Schema:
     CREATE INDEX idx_writes_cmd ON writes(cmd);
     CREATE INDEX idx_writes_completed ON writes(completed_at_ms);
 
-Storage location: `data/idempotency.sqlite` by default (override via
-`KITE_IDEMPOTENCY_PATH` env). WAL mode for concurrent-reader safety.
+Storage location: `data/idempotency.sqlite` in the repository. WAL mode for
+concurrent-reader safety.
 """
 
 from __future__ import annotations
@@ -58,9 +58,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
+from kite_algo.config import DATA_DIR
 from kite_algo.envelope import new_request_id
 
-DEFAULT_PATH = Path("data/idempotency.sqlite")
+DEFAULT_PATH = DATA_DIR / "idempotency.sqlite"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS writes (

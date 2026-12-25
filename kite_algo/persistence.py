@@ -27,7 +27,9 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
-DEFAULT_DB_PATH = Path("data/trading.sqlite")
+from kite_algo.config import DATA_DIR
+
+DEFAULT_DB_PATH = DATA_DIR / "trading.sqlite"
 
 
 _SCHEMA = """

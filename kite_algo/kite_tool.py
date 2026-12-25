@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from kite_algo.config import (
+    DATA_DIR,
     KiteConfig,
     TradingConfig,
     load_dotenv,
@@ -2417,7 +2418,7 @@ def cmd_history(args: argparse.Namespace) -> int:
     return 0
 
 
-INSTRUMENTS_CACHE = Path("data/instruments")
+INSTRUMENTS_CACHE = DATA_DIR / "instruments"
 
 
 def _instruments_cache_path(exchange: str) -> Path:

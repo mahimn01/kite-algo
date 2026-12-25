@@ -33,8 +33,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from kite_algo.config import DATA_DIR, atomic_write_text
 
-DEFAULT_PATH = Path("data/HALTED")
+
+DEFAULT_PATH = DATA_DIR / "HALTED"
 
 
 @dataclass(frozen=True)
@@ -134,8 +136,6 @@ def write_halt(
     path: Path | None = None,
 ) -> HaltState:
     """Create or overwrite the halt sentinel atomically."""
-    from kite_algo.config import atomic_write_text
-
     now_ms = int(time.time() * 1000)
     expires_ms = (
         now_ms + int(expires_in_seconds * 1000)

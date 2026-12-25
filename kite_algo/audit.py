@@ -47,11 +47,12 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from kite_algo.config import DATA_DIR
 from kite_algo.market_rules import IST
 from kite_algo.redaction import redact_text
 
 
-DEFAULT_AUDIT_DIR = Path("data/audit")
+DEFAULT_AUDIT_DIR = DATA_DIR / "audit"
 
 # Conservative local target; external regulated retention remains the
 # broker/exchange's responsibility.
