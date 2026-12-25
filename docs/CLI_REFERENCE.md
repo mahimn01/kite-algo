@@ -70,8 +70,9 @@ cd /Users/mahimnpatel/Documents/Dev/kite-algo
 All commands:
 - Accept `--format {json,csv,table}`, default `table`.
 - Read credentials from `.env` + `data/session.json` automatically. The `.env`
-  is the one in the folder you start the command in. The `data` folder is
-  always the one in the repository.
+  is the one in the folder you start the command in. The `data` folder is the
+  one in the repository, unless [a setting](SAFETY.md#where-the-files-are)
+  points elsewhere.
 - Are rate-limited automatically via `RateLimitedKiteClient`.
 - Log to stderr; structured data to stdout (so you can pipe `--format json | jq`).
 
@@ -180,8 +181,8 @@ accidentally exceed them even in tight loops.
 | `InputException` | Hard — bad parameters / price outside circuit. | Never |
 | `OrderException` | Hard — OMS reject (margin, holdings, risk). | Never |
 | `PermissionException` | Hard — account lacks feature. | Never |
-| `NetworkException` | Transient. | Reads yes, [an order never](#exit-code-14-on-place) |
-| `DataException` | Transient. | Reads yes, [an order never](#exit-code-14-on-place) |
+| `NetworkException` | Transient. | You can repeat a read, but [not an order](#exit-code-14-on-place) |
+| `DataException` | Transient. | You can repeat a read, but [not an order](#exit-code-14-on-place) |
 | `GeneralException` | Hard — catch-all for account blocks. NOT retried. | Never |
 
 String patterns also classified as transient: `timeout`, `timed out`, `connection reset`,
@@ -770,7 +771,9 @@ same, and it can show up later.
    [Zerodha advises](https://forum.kite.trade/t/how-to-handle-400-order-request-timed-out-kiteexception-when-placing-a-cover-order/6967).
 3. If Kite still doesn't have it, repeat the command with the same key and
    `--confirm-resend`. It looks once more and then sends the order again. This
-   works once per key, and only on the day of the first attempt.
+   works once per key, and only on the day of the first attempt. If Kite
+   refuses it this time, the exit code is 14 again, because the first attempt
+   is still unknown.
 
 Orders have shown up more than two minutes late. If that happens after step 3,
 you have two of them. Without an `--idempotency-key` the tool can't tell a

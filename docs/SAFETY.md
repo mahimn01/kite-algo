@@ -70,9 +70,12 @@ TRADING_CONFIRM_TOKEN_REQUIRED=false
 
 The halt, the login, the records of used keys and order groups, the audit log
 and the saved contract lists are in the `data` folder of the repository, from
-whichever folder the tool is started. A second copy of the repository has its
-own `data` folder, so a halt in one copy doesn't stop the other. To share a
-halt, set `KITE_HALT_PATH` to the same full path in both.
+whichever folder the tool is started. `KITE_HALT_PATH`, `KITE_SESSION_PATH` and
+`KITE_AUDIT_DIR` move the halt, the login and the audit log elsewhere.
+
+A second copy of the repository has its own `data` folder, so a halt in one
+copy doesn't stop the other. To share a halt, set `KITE_HALT_PATH` to the same
+full path in both.
 
 `.env` is read from the folder the tool is started in.
 

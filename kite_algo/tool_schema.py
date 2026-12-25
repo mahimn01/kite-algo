@@ -10,7 +10,7 @@ Output shape:
     [
       {
         "name": "place",
-        "description": "Place a single order (validated, idempotent, rate-limited)",
+        "description": "Place a single order (validated, sent once, rate-limited)",
         "input_schema": {
           "type": "object",
           "properties": {...},
