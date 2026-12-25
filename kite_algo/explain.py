@@ -267,15 +267,14 @@ _EXPLANATIONS: dict[str, dict[str, Any]] = {
         "rate_limit_bucket": "orders (10/s, 200/min)",
     },
     "cancel-all": {
-        "action": "fetch /orders, cancel every OPEN / TRIGGER PENDING",
+        "action": "fetch /orders, cancel every order that isn't finished yet",
         "side_effects": ["destructive — cancels the entire book"],
         "preconditions": ["valid session"],
         "reversibility": "n/a",
         "idempotency": "repeated calls cancel nothing more; safe",
         "rate_limit_bucket": "orders (10/s × count)",
         "notes": [
-            "Requires --yes.",
-            "Wave 3 will add a stricter --confirm-panic token.",
+            "Requires --yes and --confirm-panic.",
         ],
     },
 

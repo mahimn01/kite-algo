@@ -53,3 +53,6 @@ After every bug fix or correction, add a rule here to prevent repeating it.
 - **A halt stops placing and changing, never cancelling.** A command that only takes orders away doesn't check for the halt. The `run` loop doesn't ask its strategy while halted.
 - **The tool's own files are found through `config.DATA_DIR`**, never through a path relative to the current folder.
 - **Exchange numbers carry their source and date.** That goes for lot sizes and quantity limits. No message promises something Kite does unless Zerodha's documentation says so.
+- **A setting never falls back to the real account.** An unknown `TRADING_BROKER` stops the tool. Tests: `tests/test_config.py`.
+- **An order is open until it is finished.** Use `is_unfinished()` from `projection.py` instead of comparing with `OPEN` and `TRIGGER PENDING`, because after-market orders have other states.
+- **A change at Kite that went wrong may still have been made.** Report it with `_print_write_error()`, which says so unless Kite refused the change.

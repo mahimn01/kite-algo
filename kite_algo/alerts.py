@@ -38,7 +38,7 @@ class AlertsAPIError(RuntimeError):
     """Raised when the Alerts endpoint returns a non-2xx or Kite error envelope."""
     def __init__(self, status_code: int, message: str, error_type: str | None = None,
                  request_id: str | None = None):
-        self.status_code = status_code
+        self.status_code = self.code = status_code  # was_refused() reads code
         self.error_type = error_type
         self.request_id = request_id
         super().__init__(message)

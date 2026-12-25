@@ -338,6 +338,25 @@ class TestWriteCommandsWhileHalted:
         assert sent in kite.mock_calls
         assert is_halted(), "cancelling must not lift the halt"
 
+    @pytest.mark.parametrize("status", ["AMO REQ RECEIVED", "OPEN PENDING"])
+    @pytest.mark.parametrize("cmd", ["cancel-all", "group-cancel"])
+    def test_orders_that_are_not_open_yet_are_cancelled(self, kite, cmd, status) -> None:
+        kite.orders.return_value = [{"order_id": "O1", "status": status, "variety": "amo"}]
+        group = GroupStore().start(name="SPREAD")
+        GroupStore().add_member(group_id=group.id, order_id="O1")
+        argv = ["--confirm-panic"] if cmd == "cancel-all" else ["--group-id", group.id]
+
+        assert kt.main([cmd, *argv, "--yes"]) == 0
+        kite.cancel_order.assert_called_once_with(variety="amo", order_id="O1")
+
+    def test_finished_orders_are_left_alone(self, kite) -> None:
+        kite.orders.return_value = [
+            {"order_id": status, "status": status, "variety": "regular"}
+            for status in ("COMPLETE", "REJECTED", "CANCELLED", "CANCEL PENDING")
+        ]
+        assert kt.main(["cancel-all", "--confirm-panic", "--yes"]) == 0
+        kite.cancel_order.assert_not_called()
+
     @pytest.mark.parametrize("cmd", PLACE_AND_CHANGE_COMMANDS)
     def test_placing_and_changing_is_refused(self, kite, cmd, capsys) -> None:
         assert kt.main([cmd, *PLACE_AND_CHANGE_COMMANDS[cmd], "--yes"]) != 0
@@ -352,6 +371,17 @@ class TestWriteCommandsWhileHalted:
             if "_require_write_authorized(" in inspect.getsource(p.get_default("func"))
         }
         assert writes == {*CANCEL_COMMANDS, *PLACE_AND_CHANGE_COMMANDS}
+
+    @pytest.mark.parametrize("cmd", ["alerts-create", "convert-position", "gtt-create", "mf-place", "mf-sip-create"])
+    @pytest.mark.parametrize("code, unclear", [(None, True), (502, True), (400, False)])
+    def test_a_lost_answer_may_mean_that_kite_did_it(self, kite, cmd, code, unclear, capsys) -> None:
+        clear_halt()
+        error = Exception("no luck")
+        error.code = code
+        for method in ("create", "convert_position", "place_gtt", "place_mf_order", "place_mf_sip"):
+            getattr(kite, method).side_effect = error
+        assert kt.main([cmd, *PLACE_AND_CHANGE_COMMANDS[cmd], "--yes"]) == 1
+        assert ("Kite may have done it anyway" in capsys.readouterr().err) is unclear
 
     def test_cancelling_still_needs_live_mode(self, kite, monkeypatch, capsys) -> None:
         monkeypatch.setenv("TRADING_DRY_RUN", "true")

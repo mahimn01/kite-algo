@@ -25,6 +25,7 @@ from kite_algo.broker.base import (
 )
 from kite_algo.config import KiteConfig, TradingConfig
 from kite_algo.instruments import InstrumentSpec, PRODUCT_LABELS
+from kite_algo.resilience import KiteRateLimiter
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +60,7 @@ class KiteBroker:
         self._cfg = cfg
         self._kite_cfg: KiteConfig = cfg.kite
         self._client: Any = None
+        self._rate_limiter = KiteRateLimiter()
 
     # ------------------------------------------------------------------
     # Connection
@@ -285,7 +287,7 @@ class KiteBroker:
         if mp is not None:
             extras["market_protection"] = mp
 
-        placer = IdempotentOrderPlacer(client)
+        placer = IdempotentOrderPlacer(client, self._rate_limiter)
         order_id = placer.place(
             variety=req.variety,
             exchange=req.instrument.exchange,

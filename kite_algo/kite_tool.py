@@ -65,6 +65,7 @@ from kite_algo.idempotency import (
 )
 from kite_algo.market_rules import check_market_rules, underlying_of
 from kite_algo.projection import (
+    is_unfinished,
     parse_fields,
     project_rows,
     summarize_holdings,
@@ -845,7 +846,7 @@ def cmd_alerts_create(args: argparse.Namespace) -> int:
     try:
         data = client.create(payload)
     except Exception as exc:
-        print(f"ERROR: alerts create failed: {redact_text(str(exc))}", file=sys.stderr)
+        _print_write_error("alerts create", exc)
         return 1
     if isinstance(data, dict):
         _set_audit_context(args, alert_uuid=data.get("uuid"), result=data)
@@ -1171,7 +1172,7 @@ def cmd_group_cancel(args: argparse.Namespace) -> int:
     failed: list[dict] = []
     for m in members:
         live = live_orders.get(str(m.order_id))
-        if not live or live.get("status") not in ("OPEN", "TRIGGER PENDING"):
+        if not live or not is_unfinished(live):
             continue
         variety = live.get("variety") or "regular"
         try:
@@ -1487,10 +1488,7 @@ def cmd_status(args: argparse.Namespace) -> int:
                 or 0
             )
             orders = client.orders() or []
-            account_block["open_orders"] = sum(
-                1 for o in orders
-                if o.get("status") in ("OPEN", "TRIGGER PENDING")
-            )
+            account_block["open_orders"] = sum(is_unfinished(o) for o in orders)
             pos = client.positions() or {}
             net_positions = pos.get("net", [])
             account_block["open_positions"] = sum(
@@ -1865,7 +1863,7 @@ def cmd_convert_position(args: argparse.Namespace) -> int:
             new_product=args.new_product,
         )
     except Exception as exc:
-        print(f"ERROR: convert_position failed: {exc}", file=sys.stderr)
+        _print_write_error("convert_position", exc)
         return 1
     _set_audit_context(
         args,
@@ -1964,10 +1962,10 @@ def cmd_orders(args: argparse.Namespace) -> int:
 
 
 def cmd_open_orders(args: argparse.Namespace) -> int:
-    """Show only OPEN / TRIGGER PENDING orders."""
+    """Show only orders that aren't finished yet."""
     client = _new_client()
     orders = client.orders() or []
-    open_only = [o for o in orders if o.get("status") in ("OPEN", "TRIGGER PENDING")]
+    open_only = [o for o in orders if is_unfinished(o)]
     if args.summary:
         _emit(summarize_orders(open_only), args.format, cmd=args.cmd)
         return 0
@@ -2840,6 +2838,13 @@ def _require_write_authorized(
 _RESEND_AFTER_SECONDS = 60
 
 
+def _print_write_error(action: str, exc: Exception) -> None:
+    """Report a change at Kite that went wrong. Unless Kite refused it, it may have been made."""
+    print(f"ERROR: {action} failed: {redact_text(str(exc))}", file=sys.stderr)
+    if not (was_refused(exc) or isinstance(exc, MFCapabilityUnavailable)):
+        print("Kite may have done it anyway. Check before you repeat it.", file=sys.stderr)
+
+
 def cmd_place(args: argparse.Namespace) -> int:
     """Place a single order via Kite Connect.
 
@@ -3294,7 +3299,7 @@ def cmd_modify(args: argparse.Namespace) -> int:
 
 
 def cmd_cancel_all(args: argparse.Namespace) -> int:
-    """Cancel every open / trigger-pending order.
+    """Cancel every order that isn't finished yet, after-market orders included.
 
     Rate-limits every cancel through the orders bucket. Reports structured
     success/failure. Exits non-zero if any cancel failed.
@@ -3314,7 +3319,7 @@ def cmd_cancel_all(args: argparse.Namespace) -> int:
     failed: list[dict[str, str]] = []
 
     for o in orders:
-        if o.get("status") not in ("OPEN", "TRIGGER PENDING"):
+        if not is_unfinished(o):
             continue
         order_id = o.get("order_id", "")
         variety = o.get("variety")
@@ -3450,7 +3455,7 @@ def cmd_gtt_create(args: argparse.Namespace) -> int:
             orders=orders,
         )
     except Exception as exc:
-        print(f"ERROR: place_gtt failed: {exc}", file=sys.stderr)
+        _print_write_error("place_gtt", exc)
         return 1
 
     try:
@@ -3663,7 +3668,7 @@ def cmd_mf_place(args: argparse.Namespace) -> int:
             tag=args.tag,
         )
     except Exception as exc:
-        print(f"ERROR: place_mf_order failed: {exc}", file=sys.stderr)
+        _print_write_error("place_mf_order", exc)
         return 1
     print(f"MF order placed: order_id={order_id}", file=sys.stderr)
     _set_audit_context(args, kite_order_id=str(order_id), action="mf-place")
@@ -3702,7 +3707,7 @@ def cmd_mf_sip_create(args: argparse.Namespace) -> int:
             tag=args.tag,
         )
     except Exception as exc:
-        print(f"ERROR: place_mf_sip failed: {exc}", file=sys.stderr)
+        _print_write_error("place_mf_sip", exc)
         return 1
     print(f"SIP created: sip_id={sip_id}", file=sys.stderr)
     _set_audit_context(args, mf_sip_id=sip_id, created=True)
@@ -4051,7 +4056,7 @@ def build_parser() -> argparse.ArgumentParser:
     add("portfolio", cmd_portfolio, "Combined holdings + positions MTM view")
 
     add("orders", cmd_orders, "Today's orders (all statuses)")
-    add("open-orders", cmd_open_orders, "Only OPEN / TRIGGER PENDING orders")
+    add("open-orders", cmd_open_orders, "Only orders that aren't finished yet")
     add("trades", cmd_trades, "Today's trades (fills)")
 
     s = add("order-history", cmd_order_history, "State history for one order")

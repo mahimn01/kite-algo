@@ -53,6 +53,11 @@ def parse_fields(raw: str | None) -> list[str] | None:
 # Summary rollups
 # -----------------------------------------------------------------------------
 
+def is_unfinished(order: dict) -> bool:
+    """True until Kite has filled, refused or cancelled an order, so after-market and pending ones count."""
+    return not str(order.get("status")).startswith(("COMPLETE", "REJECTED", "CANCEL"))
+
+
 def summarize_orders(orders: list[dict]) -> dict:
     """Compact rollup of today's orders list.
 
@@ -72,8 +77,7 @@ def summarize_orders(orders: list[dict]) -> dict:
             "total_buy_value": 0.0, "total_sell_value": 0.0,
         }
     by_status = Counter(o.get("status") or "UNKNOWN" for o in orders)
-    active_states = {"OPEN", "TRIGGER PENDING"}
-    open_orders = [o for o in orders if o.get("status") in active_states]
+    open_orders = [o for o in orders if is_unfinished(o)]
     oldest = None
     if open_orders:
         oldest = min(

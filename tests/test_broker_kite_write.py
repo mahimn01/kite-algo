@@ -106,6 +106,14 @@ class TestPlace:
         assert result.order_id == "KITE_ORDER_123"
         assert result.status == "SUBMITTED"
 
+    def test_all_orders_share_one_rate_limit(self) -> None:
+        """Every order used to start with a fresh limit, so a loop could send them as fast as it liked."""
+        b = _broker()
+        b._rate_limiter = Mock()
+        b.place_order(_request())
+        b.place_order(_request())
+        assert b._rate_limiter.wait_order.call_count == 2
+
     def test_market_order_gets_market_protection(self) -> None:
         kc = Mock()
         kc.place_order.return_value = "ORD_1"
