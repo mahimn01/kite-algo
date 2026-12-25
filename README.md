@@ -103,9 +103,10 @@ Each command you run adds a line to `data/audit/` on your computer, with keys an
 
 With `TRADING_BROKER=sim` and `TRADING_DRY_RUN=false` the orders go to a simulator. It fills a limit order at your price and any other order at ₹100, so it only shows that your code runs.
 
-`kite_algo/backtest` tests a strategy on past prices. It charges Indian taxes and fees and checks whether a good result could be luck. The repo has one worked example, with 11 years of hourly NIFTY prices. It needs no account and takes about 20 seconds:
+`kite_algo/backtest` tests a strategy on past prices. It charges Indian taxes and fees and checks whether a good result could be luck. There is one worked example, on 11 years of hourly NIFTY prices. The prices aren't in the repo, because Zerodha doesn't allow showing them on other platforms. The first command fetches them with your login and needs the Connect plan. The second takes about 20 seconds:
 
 ```bash
+python -m scripts.backtest.get_prices
 python -m scripts.backtest.run_jaimin_backtest
 ```
 
@@ -142,3 +143,5 @@ python -m pytest -q
 The tests use made-up answers from Kite, so they need no account.
 
 kite-algo is a personal project and isn't made or endorsed by Zerodha.
+
+[MIT licence](LICENSE).

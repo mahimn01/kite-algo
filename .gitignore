@@ -38,8 +38,9 @@ data/reports/
 ibkr_data_cache/
 kite_data_cache/
 
-# Backtest CSV duplicates (keep .parquet only — same data, smaller)
+# Prices from Kite. Zerodha doesn't allow showing them on other platforms.
 data/*.csv
+data/*.parquet
 
 # Runtime state written by the engine / audit log / kill switch
 data/audit/

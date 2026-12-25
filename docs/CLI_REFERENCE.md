@@ -36,7 +36,7 @@ common errors, and examples.
 ### One-time setup
 
 ```bash
-cd /Users/mahimnpatel/Documents/Dev/kite-algo
+cd kite-algo
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cp .env.example .env
@@ -63,7 +63,7 @@ If any `health` check fails, fix before placing any orders.
 ## Invocation conventions
 
 ```bash
-cd /Users/mahimnpatel/Documents/Dev/kite-algo
+cd kite-algo
 .venv/bin/python -m kite_algo.kite_tool <command> [options]
 ```
 
