@@ -49,3 +49,7 @@ After every bug fix or correction, add a rule here to prevent repeating it.
 - **Every live-write surface must call the same centralized authorization gate.** Tests must prove `TRADING_ALLOW_LIVE=false`, `TRADING_LIVE_ENABLED=false`, dry-run, and confirmation-token mismatch all stop before client construction; never rely on documentation or a parallel broker adapter to protect a direct SDK path.
 - **Claims about compliance must name their boundary.** Local audit files are reconciliation evidence, not immutable regulatory storage; broker/exchange records and external static-IP configuration remain separate dependencies.
 - **Documented path overrides must have one resolver.** Auth, config, redaction, status, and logout must all use `session_path()` so multi-account sessions cannot silently diverge.
+- **An order is sent once.** If Kite's answer is missing, no code sends the order again by itself. It looks for the order, says that the outcome is unknown and leaves the rest to a person. An order is recognised by contract, side, quantity, price and time, never by the tag alone.
+- **A halt stops placing and changing, never cancelling.** A command that only takes orders away doesn't check for the halt. The `run` loop doesn't ask its strategy while halted.
+- **The tool's own files are found through `config.DATA_DIR`**, never through a path relative to the current folder.
+- **Exchange numbers carry their source and date.** That goes for lot sizes and quantity limits. No message promises something Kite does unless Zerodha's documentation says so.
