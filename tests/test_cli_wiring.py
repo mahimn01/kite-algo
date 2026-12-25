@@ -668,12 +668,13 @@ class TestUnknownOutcome:
         assert '"replayed": true' in capsys.readouterr().out
         assert len(kite.sent) == 1
 
-    def test_person_can_send_it_once_more(self, kite, no_minute) -> None:
+    def test_person_can_send_it_once_more(self, kite, no_minute, capsys) -> None:
         kite.error = _LOST
         self._place(*self.KEY)
         kite.error = None
 
         assert self._place(*self.AGAIN) == ec.OK
+        assert "may have this order twice" in capsys.readouterr().err
         assert self._place(*self.AGAIN) == ec.OK, "shows the result of the second one"
         assert len(kite.sent) == 2
         assert kite.sent[0] == kite.sent[1]
@@ -681,7 +682,22 @@ class TestUnknownOutcome:
     def test_one_key_never_sends_three_times(self, kite, no_minute, capsys) -> None:
         kite.error = _LOST
         for argv in (self.KEY, self.AGAIN, self.AGAIN, self.KEY):
+            capsys.readouterr()
             assert self._place(*argv) == ec.OUTCOME_UNKNOWN
+        assert len(kite.sent) == 2
+        assert "--confirm-resend" not in capsys.readouterr().err, "it can't be used again"
+
+    def test_found_order_can_be_one_of_two(self, kite, no_minute, capsys) -> None:
+        kite.error = _LOST
+        self._place(*self.KEY)
+        self._place(*self.AGAIN)
+        kite.list_first_order()
+        capsys.readouterr()
+
+        assert self._place(*self.KEY) == ec.OK
+        said = capsys.readouterr().err
+        assert "Kite already has this order: ORD_1" in said
+        assert "may have this order twice" in said
         assert len(kite.sent) == 2
 
     def test_late_order_gets_a_minute_to_show_up(self, kite, capsys) -> None:

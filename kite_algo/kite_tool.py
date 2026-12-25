@@ -3045,7 +3045,7 @@ def cmd_place(args: argparse.Namespace) -> int:
         return earlier.exit_code or 0
 
     placer = IdempotentOrderPlacer(client, rate_limiter=_RATE_LIMITER)
-    resent = False
+    resent = bool(earlier and earlier.request_id)  # see claim_resend()
     try:
         if earlier is None:
             order_id = placer.place(**order)
@@ -3105,6 +3105,10 @@ def cmd_place(args: argparse.Namespace) -> int:
             raise
         print(f"ERROR: place_order failed: {exc}", file=sys.stderr)
         return 1
+
+    if resent:
+        print(f"WARN: --confirm-resend was used with this key, so Kite may have this order "
+              f"twice. Look for tag {tag} with `orders`.", file=sys.stderr)
 
     result: dict[str, Any] = {
         "order_id": order_id,

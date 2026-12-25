@@ -776,8 +776,9 @@ same, and it can show up later.
    is still unknown.
 
 Orders have shown up more than two minutes late. If that happens after step 3,
-you have two of them. Without an `--idempotency-key` the tool can't tell a
-repeat from a new order, so repeating the command sends it straight away.
+you have two of them. `place` warns you about that and names the tag to look
+for. Without an `--idempotency-key` the tool can't tell a repeat from a new
+order, so repeating the command sends it straight away.
 
 The `run` loop can't ask you, so it sets a halt with the order in the reason.
 Look for the order, then run `resume --confirm-resume`.
