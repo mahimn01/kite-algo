@@ -897,28 +897,32 @@ class TestMarketRulesEnforcement:
         assert kt.cmd_place(args) == rc
         assert sent == ([quantity] if rc == 0 else [])
 
-    @pytest.mark.parametrize("quantity, extra, rc", [
-        (1755, [], 0),    # 27 lots, the limit is 1800
-        (1820, [], 1),
-        (1820, ["--skip-market-rules"], 0),
+    @pytest.mark.parametrize("symbol, quantity, extra, rc", [
+        ("NIFTY27JAN26000CE", 1755, [], 0),    # 27 lots, the limit is 1800
+        ("NIFTY27JAN26000CE", 1820, [], 1),
+        ("NIFTY27JAN26000CE", 1820, ["--skip-market-rules"], 0),
+        ("SENSEX2710785000CE", 525, [], 0),
+        ("SENSEX27JANFUT", 525, [], 1),        # BSE allows 500 here and 1000 for options
         # The exchange gets an iceberg order in parts, so the limit counts for one part.
-        (3510, ["--variety", "iceberg", "--iceberg-legs", "2", "--iceberg-quantity", "1755"], 0),
-        (3640, ["--variety", "iceberg", "--iceberg-legs", "2", "--iceberg-quantity", "1820"], 1),
+        ("NIFTY27JAN26000CE", 3510,
+         ["--variety", "iceberg", "--iceberg-legs", "2", "--iceberg-quantity", "1755"], 0),
+        ("NIFTY27JAN26000CE", 3640,
+         ["--variety", "iceberg", "--iceberg-legs", "2", "--iceberg-quantity", "1820"], 1),
     ])
     def test_order_above_the_exchange_limit_is_refused(
-        self, parser, sent, capsys, quantity: int, extra: list[str], rc: int,
+        self, parser, sent, capsys, symbol: str, quantity: int, extra: list[str], rc: int,
     ) -> None:
         from kite_algo import kite_tool as kt
 
         args = parser.parse_args([
-            "place", "--exchange", "NFO", "--tradingsymbol", "NIFTY27JAN26000CE",
-            "--transaction-type", "BUY", "--order-type", "LIMIT",
+            "place", "--exchange", "BFO" if symbol.startswith("SENSEX") else "NFO",
+            "--tradingsymbol", symbol, "--transaction-type", "BUY", "--order-type", "LIMIT",
             "--quantity", str(quantity), "--product", "NRML", "--price", "50",
             "--yes", *extra,
         ])
         assert kt.cmd_place(args) == rc
         assert sent == ([quantity] if rc == 0 else [])
-        assert ("send several of at most 1755" in capsys.readouterr().err) == (rc == 1)
+        assert (f"for one {symbol} order" in capsys.readouterr().err) == (rc == 1)
 
     def test_skip_flag_bypasses_rules(self, parser, monkeypatch) -> None:
         """--skip-market-rules lets obviously bad orders through to the broker

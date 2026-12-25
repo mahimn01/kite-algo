@@ -258,7 +258,7 @@ class RiskManager:
         ls = inst.lot_size or lot_size(underlying, inst.symbol)
 
         if self._limits.respect_freeze_qty:
-            too_large = too_large_for_one_order(intent.quantity, underlying, ls)
+            too_large = too_large_for_one_order(intent.quantity, underlying, inst.symbol, ls)
             if too_large:
                 raise RiskViolation("FREEZE_QTY_EXCEEDED", too_large)
 

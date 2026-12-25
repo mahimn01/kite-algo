@@ -11,9 +11,9 @@ What's here:
 * `is_market_open(exchange, now_ist)` — per-exchange trading hours.
 * `mis_cutoff_warning(now_ist)` — MIS positions are auto-squared at 15:20
   IST; agents should stop placing new MIS orders well before that.
-* `freeze_qty(underlying)` — freeze-quantity table (NSE publishes a daily
-  circular; not exposed via Kite API). Constants as of April 2026 — refresh
-  quarterly from NSE's `NSE_FO_contract_ddmmyyyy` circulars.
+* `freeze_qty(underlying, tradingsymbol)` — the most that the exchange takes in
+  one order. Kite's API doesn't have these limits, so they are a table here,
+  taken from the exchanges' own files.
 * `lot_size_multiple_of(quantity, lot_size)` — F&O quantities must be an
   integral multiple of the contract lot size.
 * `weekly_expiry_day(exchange)` — current weekly-expiry day of week (NSE:
@@ -181,12 +181,13 @@ def mis_status(exchange: str, when: datetime | None = None) -> str:
 
 # Exchange freeze quantity per underlying — the max quantity that can go
 # through in a single order. Kite does NOT expose this via API, so refresh
-# these when an exchange changes them.
+# these when an exchange changes them, which happens often.
 #
-# The five NSE indices are from NSE's contract file of 24 December 2026, where
-# `MaxTradQty` is the freeze quantity plus one:
+# All of them are from the contract files that the exchanges publish without a
+# login, as they were on 24 December 2026. The column is `MaxTradQty` in both.
+# NSE's number is the limit plus one, BSE's is the limit itself.
 # https://nsearchives.nseindia.com/content/fo/NSE_FO_contract_24122026.csv.gz
-# The BSE and stock values are older and were not checked against it.
+# https://www.bseindia.com/downloads1/Live_Masters_for_Equity_Derivatives.zip
 #
 # Kite splits a larger order only if it is sent with `autoslice`. This tool never
 # does that, because such an order can end with only some of its parts placed.
@@ -199,47 +200,55 @@ _FREEZE_QTY: dict[str, int] = {
     "FINNIFTY": 1200,
     "MIDCPNIFTY": 2800,
     "NIFTYNXT50": 600,
+    "NIFTYFPI": 8500,
     # BFO
     "SENSEX": 1000,
     "BANKEX": 900,
-    # Stock F&O top-10 — abbreviated sample; in practice agents should refresh
-    # from NSE circular. Listed for the most-traded names only.
+    "SENSEX50": 1800,
+    # Ten stocks on NSE. BSE has other limits for them. No order is checked
+    # against these yet, because `underlying_of` only knows the indices.
     "RELIANCE": 20_000,
-    "HDFCBANK": 22_400,
-    "TCS": 9_500,
-    "INFY": 21_000,
-    "ICICIBANK": 18_000,
-    "ITC": 72_000,
-    "SBIN": 57_000,
-    "AXISBANK": 17_500,
-    "KOTAKBANK": 10_400,
-    "BAJFINANCE": 4_100,
+    "HDFCBANK": 30_000,
+    "TCS": 10_000,
+    "INFY": 20_000,
+    "ICICIBANK": 14_000,
+    "ITC": 79_000,
+    "SBIN": 22_500,
+    "AXISBANK": 18_750,
+    "KOTAKBANK": 60_000,
+    "BAJFINANCE": 22_500,
 }
 
+# BSE allows less in one order for the futures of these two than for their options.
+_FUTURES_FREEZE_QTY: dict[str, int] = {"SENSEX": 500, "BANKEX": 600}
 
-def freeze_qty(underlying: str | None) -> int | None:
-    """Return the known freeze quantity for `underlying`, or None if unknown.
+
+def freeze_qty(underlying: str | None, tradingsymbol: str | None = None) -> int | None:
+    """Known freeze quantity for `underlying`, or for its contract `tradingsymbol`.
 
     Returning None explicitly signals "I don't know this underlying's freeze
     limit" — caller should allow the order through and let Kite's server
     enforce. Returning a conservative estimate would create false-positive
     rejects on unlisted names.
     """
-    return _FREEZE_QTY.get((underlying or "").upper())
+    name = (underlying or "").upper()
+    if (tradingsymbol or "").upper().endswith("FUT") and name in _FUTURES_FREEZE_QTY:
+        return _FUTURES_FREEZE_QTY[name]
+    return _FREEZE_QTY.get(name)
 
 
 def too_large_for_one_order(
-    quantity: int, underlying: str | None, lot: int | None,
+    quantity: int, underlying: str | None, tradingsymbol: str | None, lot: int | None,
 ) -> str | None:
     """Why the exchange doesn't take `quantity` in one order. None if it does or
     if its limit is unknown."""
-    limit = freeze_qty(underlying)
+    limit = freeze_qty(underlying, tradingsymbol)
     if limit is None or quantity <= limit:
         return None
     return (
-        f"quantity {quantity} is above the exchange's limit of {limit} for one {underlying} "
-        f"order (as of {_FREEZE_QTY_DATE}). This tool doesn't split orders, so send several "
-        f"of at most {limit - limit % (lot or 1)}."
+        f"quantity {quantity} is above the exchange's limit of {limit} for one "
+        f"{tradingsymbol or underlying} order (as of {_FREEZE_QTY_DATE}). This tool doesn't "
+        f"split orders, so send several of at most {limit - limit % (lot or 1)}."
     )
 
 
@@ -434,7 +443,7 @@ def check_market_rules(
             ))
 
     ls = contract_lot_size or lot_size(underlying, tradingsymbol)
-    too_large = too_large_for_one_order(quantity, underlying, ls)
+    too_large = too_large_for_one_order(quantity, underlying, tradingsymbol, ls)
     if too_large:
         out.append(MarketRuleViolation(
             "FREEZE_QTY_EXCEEDED",

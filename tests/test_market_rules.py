@@ -141,6 +141,26 @@ class TestFreezeQty:
     def test_sensex_freeze(self) -> None:
         assert freeze_qty("SENSEX") == 1000
 
+    @pytest.mark.parametrize("underlying, symbol, limit", [
+        ("NIFTY", "NIFTY27JANFUT", 1800),
+        ("NIFTYFPI", "NIFTYFPI27JANFUT", 8500),
+        ("SENSEX", "SENSEX2710785000CE", 1000),
+        ("SENSEX", "SENSEX27JANFUT", 500),      # lower than for the options
+        ("BANKEX", "BANKEX27JAN65000PE", 900),
+        ("BANKEX", "bankex27janfut", 600),
+        ("SENSEX50", "SENSEX5027JANFUT", 1800),
+    ])
+    def test_limit_of_the_contract(self, underlying: str, symbol: str, limit: int) -> None:
+        assert freeze_qty(underlying, symbol) == limit
+
+    @pytest.mark.parametrize("stock, limit", [
+        ("RELIANCE", 20_000), ("HDFCBANK", 30_000), ("TCS", 10_000), ("INFY", 20_000),
+        ("ICICIBANK", 14_000), ("ITC", 79_000), ("SBIN", 22_500), ("AXISBANK", 18_750),
+        ("KOTAKBANK", 60_000), ("BAJFINANCE", 22_500),
+    ])
+    def test_stock_limits_of_nse(self, stock: str, limit: int) -> None:
+        assert freeze_qty(stock) == limit
+
 
 # -----------------------------------------------------------------------------
 # Lot size
