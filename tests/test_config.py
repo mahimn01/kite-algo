@@ -273,6 +273,25 @@ def test_trading_config_typo_on_safety_flag_raises(monkeypatch, tmp_path):
         TradingConfig.from_env()
 
 
+@pytest.mark.parametrize("value, broker", [
+    ("sim", "sim"),
+    ("Kite", "kite"),
+    ("", "kite"),
+    # The line in the old .env.example after changing kite to sim
+    ("sim   # kite | sim", "sim"),
+])
+def test_trading_config_reads_the_broker(monkeypatch, value, broker):
+    monkeypatch.setenv("TRADING_BROKER", value)
+    assert TradingConfig.from_env().broker == broker
+
+
+def test_trading_config_refuses_an_unknown_broker(monkeypatch):
+    """It used to become kite, so a misspelled sim used the real account."""
+    monkeypatch.setenv("TRADING_BROKER", "simulator")
+    with pytest.raises(EnvParseError, match="simulator"):
+        TradingConfig.from_env()
+
+
 def test_trading_config_mixed_case_accepted(monkeypatch, tmp_path):
     monkeypatch.setenv("TRADING_DRY_RUN", "FALSE")
     monkeypatch.setenv("TRADING_ALLOW_LIVE", "TRUE")

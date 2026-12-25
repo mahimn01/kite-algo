@@ -285,9 +285,10 @@ class TradingConfig:
 
     @classmethod
     def from_env(cls) -> "TradingConfig":
-        broker_env = _env("TRADING_BROKER", "kite").lower()
+        # .env files made from an older .env.example have a comment behind the value.
+        broker_env = _env("TRADING_BROKER", "kite").split("#")[0].strip().lower()
         if broker_env not in ("kite", "sim"):
-            broker_env = "kite"
+            raise EnvParseError(f"TRADING_BROKER={broker_env!r} must be kite or sim")
 
         allow_live = _env_bool("TRADING_ALLOW_LIVE", False)
 
