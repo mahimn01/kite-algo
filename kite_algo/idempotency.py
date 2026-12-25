@@ -3,9 +3,8 @@
 Kite Connect has **no server-side idempotency**. If an agent invokes
 `place --tag ABC`, the process crashes after the order lands at Kite but
 before the CLI writes the response, a naive retry produces a double-fill.
-The in-memory dedup in `IdempotentOrderPlacer` covers the single-process
-case (orderbook polling); this module covers the **cross-process / crash
-recovery** case.
+`IdempotentOrderPlacer` sends an order only once per command. This module
+covers the **cross-process / crash recovery** case.
 
 Model:
 
@@ -18,9 +17,12 @@ Model:
 - On completion: `UPDATE` the same row with `result_json`, `completed_at`,
   and `exit_code`. Future invocations with the same key short-circuit with
   the stored result and `meta.replayed=true`.
-- On crash between start and completion: the row has no `completed_at`.
-  Retry with same key sees "started but not completed" and can either
-  replay from scratch (safe) or inspect the live broker state first.
+- On crash between start and completion, or if nobody knows whether Kite
+  took the order: the row has no `completed_at`. A repeat with the same key
+  looks for the order at Kite and doesn't send it again. A person can allow
+  that once per key, which `claim_resend` notes in `request_id`.
+- If the order was refused or never sent: `release` deletes the row, so the
+  key can be used again.
 
 Schema:
 
@@ -55,6 +57,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
+
+from kite_algo.envelope import new_request_id
 
 DEFAULT_PATH = Path("data/idempotency.sqlite")
 
@@ -123,14 +127,12 @@ class IdempotencyStore:
             # Short-circuit replay.
             return existing.result, existing.exit_code
 
-        store.record_attempt(key=..., cmd=..., request=..., request_id=...)
-        try:
-            result = do_the_thing()
-            store.record_completion(key=..., result=result, exit_code=0, ...)
-        except Exception:
-            # Row stays in "started" state; next retry sees it and can
-            # reconcile before deciding.
-            raise
+        if not store.record_attempt(key=..., cmd=..., request=...):
+            # Started before and never completed. Find out what became of
+            # it before doing the thing again.
+            ...
+        result = do_the_thing()
+        store.record_completion(key=..., result=result, exit_code=0, ...)
     """
 
     def __init__(self, path: Path | str | None = None):
@@ -236,6 +238,29 @@ class IdempotencyStore:
                  kite_order_id, key),
             )
 
+    def claim_resend(self, key: str) -> bool:
+        """Take the only resend a key has. True for the first caller only, so
+        that two commands at the same time can't both send the order again.
+        """
+        with self._conn() as c:
+            cur = c.execute(
+                "UPDATE writes SET request_id=? "
+                "WHERE key=? AND completed_at_ms IS NULL AND request_id IS NULL",
+                (new_request_id(), key),
+            )
+            return cur.rowcount == 1
+
+    def release(self, key: str) -> None:
+        """Forget an attempt that surely placed no order. Does nothing after a
+        resend, whose failure says nothing about the first order.
+        """
+        with self._conn() as c:
+            c.execute(
+                "DELETE FROM writes "
+                "WHERE key=? AND completed_at_ms IS NULL AND request_id IS NULL",
+                (key,),
+            )
+
     def purge_older_than(self, cutoff_ms: int) -> int:
         """Delete completed rows whose `first_seen_at_ms` is before `cutoff_ms`.
         Returns the number of rows deleted. Incomplete rows are NEVER purged —
@@ -263,9 +288,8 @@ def derive_tag_from_key(
     """Deterministically derive a Kite `tag` from an idempotency key.
 
     Kite tags are ≤20 chars alphanumeric. We use BLAKE2b for a
-    collision-resistant derivation that the same key always maps to. On
-    retry with the same key, the same tag goes out — so the orderbook
-    polling in `IdempotentOrderPlacer` correctly finds the prior attempt.
+    collision-resistant derivation that the same key always maps to, so the
+    order of a key can be recognised in Kite's order list.
 
     Default length 18 = 2-char prefix + 16 hex chars (within the 20-char
     cap, with room for a future prefix extension).

@@ -38,8 +38,8 @@ class TestConstants:
         codes = [
             ec.OK, ec.GENERIC, ec.USAGE, ec.VALIDATION, ec.HARD_REJECT,
             ec.AUTH, ec.PERMISSION, ec.LEASE, ec.HALTED, ec.OUT_OF_WINDOW,
-            ec.MARKET_CLOSED, ec.UNAVAILABLE, ec.INTERNAL, ec.TRANSIENT,
-            ec.TIMEOUT, ec.SIGINT,
+            ec.MARKET_CLOSED, ec.OUTCOME_UNKNOWN, ec.UNAVAILABLE, ec.INTERNAL,
+            ec.TRANSIENT, ec.TIMEOUT, ec.SIGINT,
         ]
         assert len(codes) == len(set(codes))
 
@@ -53,8 +53,8 @@ class TestConstants:
         expected = {
             ec.OK, ec.GENERIC, ec.USAGE, ec.VALIDATION, ec.HARD_REJECT,
             ec.AUTH, ec.PERMISSION, ec.LEASE, ec.HALTED, ec.OUT_OF_WINDOW,
-            ec.MARKET_CLOSED, ec.UNAVAILABLE, ec.INTERNAL, ec.TRANSIENT,
-            ec.TIMEOUT, ec.SIGINT,
+            ec.MARKET_CLOSED, ec.OUTCOME_UNKNOWN, ec.UNAVAILABLE, ec.INTERNAL,
+            ec.TRANSIENT, ec.TIMEOUT, ec.SIGINT,
         }
         assert ec.ALL_CODES == expected
 
@@ -120,11 +120,17 @@ class TestClassifyKiteExceptions:
 # -----------------------------------------------------------------------------
 
 class TestClassifyOwnClasses:
-    def test_orderbook_lookup_error(self) -> None:
-        from kite_algo.resilience import OrderbookLookupError
-        cls = classify_exception(OrderbookLookupError("api down"))
-        assert cls.exit_code == ec.UNAVAILABLE
-        assert cls.retryable is True
+    @pytest.mark.parametrize("name", [
+        "OrderOutcomeUnknown", "OrderbookLookupError", "OrderNotListed",
+    ])
+    def test_unknown_order_outcome_is_not_retryable(self, name: str) -> None:
+        """An agent that retries it could send the order twice."""
+        from kite_algo import resilience
+        order = {"transaction_type": "BUY", "quantity": 1, "exchange": "NSE",
+                 "tradingsymbol": "RELIANCE", "tag": "KA1"}
+        cls = classify_exception(getattr(resilience, name)(order, "api down"))
+        assert cls.exit_code == ec.OUTCOME_UNKNOWN
+        assert cls.retryable is False
 
     def test_modification_limit_exceeded(self) -> None:
         from kite_algo.resilience import ModificationLimitExceeded

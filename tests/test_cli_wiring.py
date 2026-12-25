@@ -6,9 +6,17 @@ Verifies every subcommand parses correctly, required args are enforced, and
 
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Any
+from unittest.mock import Mock
+
 import pytest
 
+from kite_algo import exit_codes as ec, kite_tool, resilience
+from kite_algo.audit import iter_entries
+from kite_algo.halt import clear_halt, write_halt
 from kite_algo.kite_tool import build_parser
+from kite_algo.market_rules import IST
 
 
 @pytest.fixture
@@ -535,45 +543,6 @@ class TestIdempotencyKey:
         # Simpler: find the "replayed": true substring.
         assert '"replayed": true' in out
 
-    def test_repeat_finds_the_order_that_went_through(
-        self, parser, monkeypatch, tmp_path
-    ) -> None:
-        """Kite takes the order, then the connection drops. A second run with
-        the same key must find that order and not send another one.
-        """
-        from kite_algo import kite_tool as kt, resilience
-        from kite_algo.idempotency import IdempotencyStore
-
-        monkeypatch.setattr(
-            kt, "IdempotencyStore",
-            lambda: IdempotencyStore(tmp_path / "idem.sqlite"),
-        )
-        monkeypatch.setattr(resilience, "_ORDERBOOK_POLL_DELAYS", (0.0,))
-        NetworkException = type("NetworkException", (Exception,), {})
-
-        class FakeKite:
-            def __init__(self) -> None:
-                self.sent: list[dict] = []
-                self.online = True
-
-            def place_order(self, **order):
-                self.sent.append({"order_id": f"ORD_{len(self.sent) + 1}", **order})
-                self.online = False
-                raise NetworkException("connection dropped")
-
-            def orders(self):
-                if not self.online:
-                    raise NetworkException("still offline")
-                return self.sent
-
-        kite = FakeKite()
-        monkeypatch.setattr(kt, "_new_client", lambda: kite)
-
-        assert kt.cmd_place(self._args(parser, "AGENT_TURN_Y")) == 1
-        kite.online = True
-        assert kt.cmd_place(self._args(parser, "AGENT_TURN_Y")) == 0
-        assert len(kite.sent) == 1
-
     def test_derived_tag_is_deterministic(self, parser, monkeypatch, tmp_path) -> None:
         """Same key produces same tag — orderbook lookups across process
         boundaries still find the order.
@@ -591,9 +560,8 @@ class TestIdempotencyKey:
             def __init__(self, *a, **kw): pass
             def place(self, **kwargs):
                 captured_tags.append(kwargs["tag"])
-                # Raise transient so the store record stays incomplete —
-                # next call derives the same tag.
-                raise Exception("503")
+                # A refusal leaves the key free, so the next call sends too.
+                raise _kite_error("InputException", "bad price", 400)
 
         monkeypatch.setattr(kt, "_new_client", lambda: object())
         monkeypatch.setattr(kt, "IdempotentOrderPlacer", FakePlacer)
@@ -605,6 +573,241 @@ class TestIdempotencyKey:
         assert len(captured_tags) == 2
         assert captured_tags[0] == captured_tags[1]
         assert captured_tags[0] == derive_tag_from_key("KEY_SAME")
+
+
+def _kite_error(name: str, message: str, code: int | None = None) -> Exception:
+    """An error as the Kite library raises it. `code` is the HTTP status of the answer."""
+    return type(name, (Exception,), {} if code is None else {"code": code})(message)
+
+
+_LOST = _kite_error("NetworkException", "connection dropped", 503)
+
+
+class _FakeKite:
+    """Takes every order. `error` is what the tool then gets in place of the answer."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+        self.listed: list[dict[str, Any]] = []
+        self.error: BaseException | None = None
+
+    def place_order(self, **order: Any) -> str:
+        self.sent.append(order)
+        if self.error is not None:
+            raise self.error
+        return f"ORD_{len(self.sent)}"
+
+    def orders(self) -> list[dict[str, Any]]:
+        return self.listed
+
+    def list_first_order(self, **changes: Any) -> None:
+        """The first order shows up in the order list."""
+        now = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
+        self.listed = [
+            {**self.sent[0], "order_id": "ORD_1", "status": "OPEN", "order_timestamp": now, **changes},
+        ]
+
+
+class TestUnknownOutcome:
+    """Nobody knows whether Kite took an order. Only a person may send it again."""
+
+    KEY = ["--idempotency-key", "KEY_1"]
+    AGAIN = [*KEY, "--confirm-resend"]
+
+    @pytest.fixture
+    def kite(self, monkeypatch) -> _FakeKite:
+        kite = _FakeKite()
+        monkeypatch.setattr(kite_tool, "_new_client", lambda: kite)
+        monkeypatch.setattr(resilience, "_ORDERBOOK_POLL_DELAYS", (0.0,))
+        return kite
+
+    @pytest.fixture
+    def no_minute(self, monkeypatch) -> None:
+        """Allow sending again right away."""
+        monkeypatch.setattr(kite_tool, "_RESEND_AFTER_SECONDS", 0)
+
+    def _place(self, *extra: str) -> int:
+        return kite_tool.main([
+            "place", "--exchange", "NSE", "--tradingsymbol", "RELIANCE",
+            "--transaction-type", "BUY", "--order-type", "LIMIT",
+            "--quantity", "1", "--product", "CNC", "--price", "1340",
+            "--yes", "--skip-market-rules", *extra,
+        ])
+
+    @pytest.mark.parametrize("error", [
+        _LOST,
+        _kite_error("ReadTimeout", "Read timed out. (read timeout=7)"),
+        # Zerodha has sent this with code 400 for orders that went through.
+        _kite_error("OrderException", "Order request timed out. Please check the order book "
+                                      "and confirm before placing again", 400),
+    ])
+    def test_repeating_the_command_does_not_send_it_again(self, kite, capsys, error) -> None:
+        kite.error = error
+        first = self._place(*self.KEY)
+        kite.error = None
+        repeat = self._place(*self.KEY)
+
+        assert len(kite.sent) == 1
+        assert first == repeat == ec.OUTCOME_UNKNOWN
+        for text in capsys.readouterr().err.split("ERROR")[1:]:
+            assert kite.sent[0]["tag"] in text
+            assert "--confirm-resend" in text
+
+    def test_repeat_finds_an_order_that_came_late(self, kite, capsys) -> None:
+        kite.error = _LOST
+        assert self._place(*self.KEY) == ec.OUTCOME_UNKNOWN
+        kite.error = None
+        kite.list_first_order()
+        capsys.readouterr()
+
+        assert self._place(*self.KEY) == ec.OK
+        said = capsys.readouterr()
+        assert '"order_id": "ORD_1"' in said.out
+        assert "Nothing was sent now" in said.err
+        assert self._place(*self.KEY) == ec.OK
+        assert '"replayed": true' in capsys.readouterr().out
+        assert len(kite.sent) == 1
+
+    def test_person_can_send_it_once_more(self, kite, no_minute) -> None:
+        kite.error = _LOST
+        self._place(*self.KEY)
+        kite.error = None
+
+        assert self._place(*self.AGAIN) == ec.OK
+        assert self._place(*self.AGAIN) == ec.OK, "shows the result of the second one"
+        assert len(kite.sent) == 2
+        assert kite.sent[0] == kite.sent[1]
+
+    def test_one_key_never_sends_three_times(self, kite, no_minute, capsys) -> None:
+        kite.error = _LOST
+        for argv in (self.KEY, self.AGAIN, self.AGAIN, self.KEY):
+            assert self._place(*argv) == ec.OUTCOME_UNKNOWN
+        assert len(kite.sent) == 2
+
+    def test_late_order_gets_a_minute_to_show_up(self, kite, capsys) -> None:
+        kite.error = _LOST
+        self._place(*self.KEY)
+        kite.error = None
+        assert self._place(*self.AGAIN) == ec.OUTCOME_UNKNOWN
+        assert len(kite.sent) == 1
+        assert "60 seconds" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("listed, rc", [
+        ({}, ec.OK),
+        ({"quantity": 2}, ec.OUTCOME_UNKNOWN),     # could be the order, changed by hand
+        (None, ec.OUTCOME_UNKNOWN),                # the list can't be read
+    ])
+    def test_resend_looks_in_the_order_list_first(self, kite, no_minute, listed, rc) -> None:
+        kite.error = _LOST
+        self._place(*self.KEY)
+        kite.error = None
+        if listed is None:
+            kite.orders = Mock(side_effect=_LOST)
+        else:
+            kite.list_first_order(**listed)
+        assert self._place(*self.AGAIN) == rc
+        assert len(kite.sent) == 1
+
+    @pytest.mark.parametrize("key", [[], KEY])
+    def test_resend_needs_an_earlier_attempt(self, kite, key) -> None:
+        assert self._place(*key, "--confirm-resend") == ec.USAGE
+        assert kite.sent == []
+
+    def test_without_a_key(self, kite, capsys) -> None:
+        kite.error = _LOST
+        assert self._place() == ec.OUTCOME_UNKNOWN
+        assert len(kite.sent) == 1
+        said = capsys.readouterr().err
+        assert kite.sent[0]["tag"] in said
+        assert "run the command again" in said
+
+    def test_refused_order_leaves_the_key_free(self, kite) -> None:
+        kite.error = _kite_error("GeneralException", "Insufficient funds", 400)
+        assert self._place(*self.KEY) == ec.GENERIC
+        kite.error = None
+        assert self._place(*self.KEY) == ec.OK
+        assert len(kite.sent) == 2
+
+    def test_error_in_the_tool_does_not_free_the_key(self, kite, monkeypatch) -> None:
+        """It says nothing about the order, which can have been sent before."""
+        def send_and_fail(placer: resilience.IdempotentOrderPlacer, **order: Any) -> str:
+            placer.client.place_order(**order)
+            raise ValueError("a bug")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(resilience.IdempotentOrderPlacer, "place", send_and_fail)
+            assert self._place(*self.KEY) == ec.GENERIC
+        assert self._place(*self.KEY) == ec.OUTCOME_UNKNOWN
+        assert len(kite.sent) == 1
+
+    def test_refused_resend_says_nothing_about_the_first_order(self, kite, no_minute) -> None:
+        kite.error = _LOST
+        self._place(*self.KEY)
+        kite.error = _kite_error("GeneralException", "Insufficient funds", 400)
+        assert self._place(*self.AGAIN) == ec.GENERIC
+        kite.error = None
+        assert self._place(*self.KEY) == ec.OUTCOME_UNKNOWN
+        assert len(kite.sent) == 2
+
+    def test_order_stopped_by_a_halt_leaves_the_key_free(self, kite, monkeypatch) -> None:
+        """The halt starts while the order waits for the rate limiter."""
+        limiter = Mock()
+        limiter.wait_order.side_effect = lambda: write_halt(reason="test", by="pytest")
+        monkeypatch.setattr(kite_tool, "_RATE_LIMITER", limiter)
+        assert self._place(*self.KEY) == ec.HALTED
+
+        clear_halt()
+        limiter.wait_order.side_effect = None
+        assert self._place(*self.KEY) == ec.OK
+        assert len(kite.sent) == 1
+
+    @pytest.mark.parametrize("error", [None, _LOST])
+    def test_key_of_another_order_is_refused(self, kite, capsys, error) -> None:
+        kite.error = error
+        self._place(*self.KEY)
+        capsys.readouterr()
+        assert self._place(*self.KEY, "--quantity", "2") == ec.USAGE
+        said = capsys.readouterr().err
+        assert f"another order, tag {kite.sent[0]['tag']}" in said
+        assert ("unknown" in said) is (error is not None)
+        assert len(kite.sent) == 1
+
+    @pytest.mark.parametrize("argv, sent", [(KEY, 1), (AGAIN, 2)])
+    def test_same_command_twice_at_the_same_time(self, kite, no_minute, argv, sent) -> None:
+        """The second one runs while the first one waits for Kite's answer."""
+        if argv == self.AGAIN:
+            kite.error = _LOST
+            self._place(*self.KEY)
+            kite.error = None
+        second: list[int] = []
+        place_order = kite.place_order
+
+        def answer_slowly(**order: Any) -> str:
+            kite.place_order = place_order
+            order_id = place_order(**order)
+            second.append(self._place(*argv))
+            return order_id
+
+        kite.place_order = answer_slowly
+        assert self._place(*argv) == ec.OK
+        assert second == [ec.OUTCOME_UNKNOWN]
+        assert len(kite.sent) == sent
+
+    def test_interrupted_order_may_have_arrived(self, kite, capsys) -> None:
+        kite.error = KeyboardInterrupt()
+        assert self._place(*self.KEY) == ec.SIGINT
+        assert kite.sent[0]["tag"] in capsys.readouterr().err
+        kite.error = None
+        assert self._place(*self.KEY) == ec.OUTCOME_UNKNOWN
+        assert len(kite.sent) == 1
+
+    def test_audit_log_says_that_it_is_unknown(self, kite) -> None:
+        kite.error = _LOST
+        self._place()
+        entry = list(iter_entries(cmd="place"))[-1]
+        assert entry["exit_code"] == ec.OUTCOME_UNKNOWN
+        assert entry["outcome_uncertain"] is True
+        assert entry["tag"] == kite.sent[0]["tag"]
 
 
 class TestMarketRulesEnforcement:

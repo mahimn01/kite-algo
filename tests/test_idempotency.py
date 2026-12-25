@@ -102,6 +102,34 @@ class TestRecordCompletion:
 
 
 # -----------------------------------------------------------------------------
+# Sending an order again
+# -----------------------------------------------------------------------------
+
+class TestResend:
+    def test_one_per_key(self, store) -> None:
+        store.record_attempt(key="K", cmd="place", request={})
+        assert store.claim_resend("K") is True
+        assert store.claim_resend("K") is False
+
+    def test_not_for_a_completed_or_unknown_key(self, store) -> None:
+        store.record_attempt(key="K", cmd="place", request={})
+        store.record_completion(key="K", result={}, exit_code=0)
+        assert store.claim_resend("K") is False
+        assert store.claim_resend("OTHER") is False
+
+    def test_release_frees_an_open_key_only(self, store) -> None:
+        for key in ("OPEN", "DONE", "RESENT"):
+            store.record_attempt(key=key, cmd="place", request={})
+        store.record_completion(key="DONE", result={}, exit_code=0)
+        store.claim_resend("RESENT")
+        for key in ("OPEN", "DONE", "RESENT"):
+            store.release(key)
+        assert store.lookup("OPEN") is None
+        assert store.lookup("DONE") is not None
+        assert store.lookup("RESENT") is not None
+
+
+# -----------------------------------------------------------------------------
 # Cross-process / durability
 # -----------------------------------------------------------------------------
 

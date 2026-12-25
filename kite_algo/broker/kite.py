@@ -1,8 +1,8 @@
 """Kite Connect broker adapter.
 
-Implements the full Broker protocol on top of Kite Connect. Writes go
-through `IdempotentOrderPlacer` so they get rate-limited, tag-based
-orderbook dedup, and a conservative retry posture out of the box.
+Implements the full Broker protocol on top of Kite Connect. New orders go
+through `IdempotentOrderPlacer`, which rate-limits them, sends each one only
+once and looks for it by its tag if Kite's answer doesn't come through.
 
 The write path asserts the halt sentinel + TradingConfig safety rails
 before any network call, so a stray place_order can't accidentally

@@ -16,14 +16,12 @@ module adds:
   (NetworkException, DataException, 429, 5xx, timeouts). GeneralException
   is explicitly NOT retried — it is the catch-all for account blocks and
   risk-management rejections that must not be silently replayed.
-* Tag-based idempotent order placement: every order gets a unique
-  tag (secrets-derived, 14-char alphanumeric within Kite's 20-char limit).
-  On transient failure, we poll the orderbook by tag with increasing delays
-  (the OMS has observable propagation latency > 1s under load). We only
-  retry if the orderbook explicitly does NOT show our tag after the full
-  poll window. If the orderbook itself is unreachable for the full window,
-  we REFUSE to retry — preventing the "double-fill because we can't see"
-  failure mode.
+* Orders are sent once. Every order gets a unique tag (secrets-derived,
+  14-char alphanumeric within Kite's 20-char limit). If Kite's answer
+  doesn't come through, the order is looked for in Kite's order list for
+  about 7.5 seconds. If it isn't there either, nobody knows whether Kite
+  took it: it can still show up minutes later. Then an
+  `OrderOutcomeUnknown` says so and nothing is sent again.
 
 Official Kite guidance: "Never retry POST orders without checking the
 orderbook first."
@@ -34,13 +32,16 @@ from __future__ import annotations
 import collections
 import functools
 import logging
+import math
 import random
 import secrets
 import threading
 import time
+from datetime import datetime
 from typing import Any, Callable, TypeVar
 
 from kite_algo.halt import assert_not_halted
+from kite_algo.market_rules import IST, ensure_ist, now_ist
 
 log = logging.getLogger(__name__)
 
@@ -346,15 +347,25 @@ def new_order_tag(prefix: str = "KA") -> str:
     return tag
 
 
-class OrderbookLookupError(RuntimeError):
-    """Raised when we cannot read the orderbook to check for a placed order.
+class OrderOutcomeUnknown(RuntimeError):
+    """An order was sent and nobody knows whether Kite took it.
 
-    Critical distinction from "order not found": if the orderbook is
-    unreachable, we genuinely do not know whether the order landed or not.
-    Retrying `place_order` in that state risks a double-fill. The safe
-    behaviour is to propagate this error and let the caller decide (reconcile
-    later, alert human, etc).
+    Sending it again can fill it twice, so only a person may do that.
     """
+    def __init__(self, order: dict[str, Any], why: str):
+        super().__init__(
+            f"It is unknown whether Kite took this order: {order['transaction_type']} "
+            f"{order['quantity']} {order['exchange']}:{order['tradingsymbol']}, "
+            f"tag {order['tag']}. This tool does not send it again on its own. {why}"
+        )
+
+
+class OrderbookLookupError(OrderOutcomeUnknown):
+    """Kite's order list couldn't be read."""
+
+
+class OrderNotListed(OrderOutcomeUnknown):
+    """Nothing in Kite's order list can be the order, at least not yet."""
 
 
 class ModificationLimitExceeded(RuntimeError):
@@ -404,57 +415,142 @@ def reset_modification_counts() -> None:
         _modification_counts.clear()
 
 
-def find_order_by_tag(client: Any, tag: str) -> dict | None:
-    """Search the day's orderbook for an order with the given tag.
+# HTTP codes with which Kite turns a request down, from its API documentation.
+_REFUSED_CODES = frozenset({400, 403, 404, 405, 410, 429})
 
-    Returns:
-        - `dict` — the matching order (found by tag).
-        - `None` — orderbook fetched successfully, no match for this tag.
+
+def was_refused(exc: Exception) -> bool:
+    """True if Kite's answer says that it did not take the order.
+
+    Everything else leaves that open: no answer, a server error, or a timeout
+    on their side. Zerodha has sent "Order request timed out" with code 400
+    for orders that went through:
+    https://forum.kite.trade/t/why-order-failed-in-api-but-actually-trigered/6601
+    """
+    code = getattr(exc, "code", None)  # the Kite library puts the HTTP code here
+    if code == 429:  # too many requests
+        return True
+    text = str(exc).lower()
+    return (
+        code in _REFUSED_CODES
+        and type(exc).__name__ not in _TRANSIENT_EXCEPTION_NAMES
+        and not any(marker in text for marker in ("timed out", "timeout", "time out"))
+    )
+
+
+# How far the time of an order in Kite's list can be from the time it was sent.
+# Orders have arrived more than two minutes late, and this computer's clock can
+# be wrong.
+_TIME_TOLERANCE_SECONDS = 300
+
+
+def _placed_at(row: dict[str, Any]) -> float | None:
+    """When Kite got an order from its list, None if that can't be read.
+
+    Takes the earlier of the two times, because order_timestamp moves when
+    the order is cancelled. Both are IST.
+    """
+    times = []
+    for field in ("order_timestamp", "exchange_timestamp"):
+        try:
+            times.append(ensure_ist(datetime.fromisoformat(str(row.get(field)))).timestamp())
+        except ValueError:
+            pass  # empty if the order never got that far
+    return min(times, default=None)
+
+
+def _is_similar(row: dict[str, Any], order: dict[str, Any]) -> bool:
+    """Same tag, contract and side. Kite adds tags of its own to `tags`."""
+    tags = {tag.upper() for tag in [row.get("tag"), *(row.get("tags") or [])] if tag}
+    return order["tag"].upper() in tags and all(
+        str(row.get(field)).upper() == order[field].upper()
+        for field in ("exchange", "tradingsymbol", "transaction_type")
+    )
+
+
+def _fits(row: dict[str, Any], order: dict[str, Any], sent_at: float) -> bool:
+    """Is a similar order surely the one that was sent at `sent_at`?"""
+    placed_at = _placed_at(row)
+    return (
+        placed_at is not None
+        and int(sent_at) <= placed_at <= sent_at + _TIME_TOLERANCE_SECONDS
+        # These have other times and values than when they were sent.
+        and row.get("status") != "CANCELLED"
+        and not row.get("modified")
+        # An iceberg order is listed leg by leg.
+        and row.get("quantity") == (order.get("iceberg_quantity") or order["quantity"])
+        and row.get("product") == order["product"]
+        # A market order is listed with a price that nobody sent.
+        and ("price" not in order
+             or math.isclose(row.get("price") or 0, order["price"], abs_tol=1e-6))
+    )
+
+
+def _describe(rows: list[dict[str, Any]]) -> str:
+    return ", ".join(
+        f"{row.get('order_id')} ({row.get('status')}, {row.get('order_timestamp')})" for row in rows
+    )
+
+
+def find_sent_order(client: Any, order: dict[str, Any], sent_at: float) -> str:
+    """Look once for an order in Kite's order list and return its order_id.
+
+    `order` is what was sent, `sent_at` is when (epoch seconds). The tag alone
+    doesn't identify it, because a tag can be used again.
 
     Raises:
-        `OrderbookLookupError` — the orderbook call itself failed. Caller
-        must NOT assume "not found" in this case (the order may exist but
-        we can't see it).
-
-    Tag matching is case-insensitive for robustness: some SDK/OMS paths
-    normalise case inconsistently.
+        `OrderNotListed`: nothing in the list can be the order.
+        `OrderbookLookupError`: the list can't be read.
+        `OrderOutcomeUnknown`: the list has orders that could be it, or it is
+            the list of another day.
     """
+    look = "Look for it with `orders` or in the Kite app."
     try:
-        orders = client.orders() or []
+        similar = [row for row in client.orders() or [] if _is_similar(row, order)]
     except Exception as exc:
-        log.error("orderbook lookup failed: %s", exc)
         raise OrderbookLookupError(
-            f"cannot read orderbook: {type(exc).__name__}: {exc}"
+            order, f"Kite's order list could not be read ({type(exc).__name__}: {exc}). {look}",
         ) from exc
-    tag_norm = (tag or "").upper()
-    for o in orders:
-        if (o.get("tag") or "").upper() == tag_norm:
-            return o
-    return None
+
+    found = [row for row in similar if _fits(row, order, sent_at)]
+    if len(found) == 1:
+        return found[0]["order_id"]
+
+    older = [
+        row for row in similar
+        if (_placed_at(row) or sent_at) < sent_at - _TIME_TOLERANCE_SECONDS
+    ]
+    unclear = [row for row in similar if row not in older]
+    if unclear:
+        raise OrderOutcomeUnknown(
+            order, f"These orders in Kite's order list could be it: {_describe(unclear)}. {look}",
+        )
+    sent_on = datetime.fromtimestamp(sent_at, IST).date()
+    if sent_on != now_ist().date():
+        raise OrderOutcomeUnknown(
+            order, f"It was sent on {sent_on} and Kite's order list only has the orders of "
+                   f"today. Look for it in your positions and holdings.",
+        )
+    others = f" There are only older orders with this tag: {_describe(older)}." if older else ""
+    raise OrderNotListed(
+        order, f"It is not in Kite's order list, but orders have shown up there minutes "
+               f"later.{others} {look}",
+    )
 
 
-# OMS propagation delays: Kite's OMS can take several seconds under load
-# to reflect a newly-placed order in /orders. Poll delays in seconds.
-# Total window ≈ 7.5s before we assume the order was actually lost.
+# Kite's order list can lag behind. Seconds to wait before each look at it.
 _ORDERBOOK_POLL_DELAYS = (0.5, 1.0, 1.5, 2.0, 2.5)
 
 
 class IdempotentOrderPlacer:
-    """Wrap client.place_order() with tag-based idempotency + retry.
+    """Send an order once with client.place_order() and find out what became of it.
 
-    The tag is always round-tripped back in the orderbook, so:
-        1. Generate a tag if one isn't provided.
-        2. Try place_order().
-        3. On transient failure: POLL the orderbook by tag (with increasing
-           delays over ~7.5s to accommodate OMS propagation).
-           - If the order is there: return its order_id (already placed).
-           - If orderbook is unreadable: raise OrderbookLookupError — do
-             NOT retry place_order (we cannot confirm the order didn't land).
-           - If still absent after the full window: retry place_order().
-        4. Hard failures (InputException, OrderException, TokenException,
-           PermissionException, MarginException, HoldingException,
-           UserException) never retry — those are user/server rejections,
-           not network blips.
+    1. Generate a tag if one isn't provided.
+    2. Send the order.
+    3. If Kite refuses it, that error goes to the caller.
+    4. If Kite's answer doesn't come through, look for the order in the order
+       list for about 7.5 seconds and return its order_id. If it isn't found,
+       raise `OrderOutcomeUnknown`. It is never sent again here.
     """
 
     def __init__(self, client: Any, rate_limiter: KiteRateLimiter | None = None):
@@ -472,19 +568,11 @@ class IdempotentOrderPlacer:
         product: str,
         order_type: str,
         tag: str | None = None,
-        max_attempts: int = 3,
-        look_first: bool = False,
         **extra: Any,
     ) -> str:
-        """Place an order with idempotent retry. Returns order_id.
-
-        Set `look_first` when an earlier process may already have sent `tag`:
-        the orderbook is then checked before the first attempt too.
-        """
+        """Send an order once. Returns order_id."""
         if tag is None:
             tag = new_order_tag()
-        if look_first and (found := self._poll_orderbook_for_tag(tag)):
-            return found.get("order_id", "")
 
         payload: dict[str, Any] = {
             "variety": variety,
@@ -498,84 +586,39 @@ class IdempotentOrderPlacer:
             **{k: v for k, v in extra.items() if v is not None},
         }
 
-        delay = 0.5
-        last_exc: Exception | None = None
+        # Wait for the rate limiter here and not inside the client's call,
+        # because a halt can start during the wait.
+        client, limiter = self.client, self.rate_limiter
+        if isinstance(client, RateLimitedKiteClient):
+            client, limiter = client._client, client._rate_limiter
+        limiter.wait_order()
+        assert_not_halted()
 
-        for attempt in range(1, max_attempts + 1):
-            # Wait for the rate limiter here and not inside the client's call,
-            # because a halt can start during the wait.
-            client, limiter = self.client, self.rate_limiter
-            if isinstance(client, RateLimitedKiteClient):
-                client, limiter = client._client, client._rate_limiter
-            limiter.wait_order()
-            assert_not_halted()
+        sent_at = time.time()
+        try:
+            order_id = client.place_order(**payload)
+            log.info("order placed: id=%s tag=%s", order_id, tag)
+            return order_id
+        except Exception as exc:
+            if was_refused(exc):
+                log.error("order refused (%s): %s", type(exc).__name__, exc)
+                raise
+            log.warning(
+                "no clear answer from Kite (%s: %s), looking for tag %s in the order list",
+                type(exc).__name__, exc, tag,
+            )
+        return self.find_sent(payload, sent_at)
 
-            try:
-                order_id = client.place_order(**payload)
-                log.info("order placed: id=%s tag=%s attempt=%d", order_id, tag, attempt)
-                return order_id
-            except Exception as exc:
-                last_exc = exc
-                exc_name = type(exc).__name__
+    def find_sent(self, order: dict[str, Any], sent_at: float) -> str:
+        """Look for an order for about 7.5 seconds and return its order_id.
 
-                # Hard errors: never retry — surface immediately.
-                if exc_name in _HARD_ERROR_NAMES:
-                    log.error("order rejected (%s): %s", exc_name, exc)
-                    raise
-
-                # Transient: poll orderbook before retrying.
-                if not _is_transient_error(exc):
-                    raise
-
-                log.warning(
-                    "transient error on place_order attempt %d/%d: %s — polling orderbook by tag %s",
-                    attempt, max_attempts, exc, tag,
-                )
-
-                # _poll_orderbook_for_tag raises OrderbookLookupError if the
-                # orderbook itself is unreachable throughout the poll window.
-                # That's a "can't verify" state — we must NOT retry place_order.
-                found = self._poll_orderbook_for_tag(tag)
-                if found is not None:
-                    oid = found.get("order_id", "")
-                    log.info(
-                        "order found via orderbook after transient error — tag=%s id=%s status=%s",
-                        tag, oid, found.get("status"),
-                    )
-                    return oid
-
-                if attempt == max_attempts:
-                    break
-
-                sleep_for = min(10.0, delay) * (0.5 + random.random())
-                log.info("retrying place_order in %.2fs", sleep_for)
-                time.sleep(sleep_for)
-                delay *= 2
-
-        assert last_exc is not None
-        raise last_exc
-
-    def _poll_orderbook_for_tag(self, tag: str) -> dict | None:
-        """Poll the orderbook with increasing delays to catch propagation lag.
-
-        Returns the matching order dict or None (definitely not found).
-        Raises OrderbookLookupError only if *every* poll attempt failed to
-        fetch the orderbook — in that case we genuinely can't know and must
-        refuse to retry.
+        If it doesn't show up, raises what the last look said. See
+        `find_sent_order`.
         """
-        last_lookup_error: OrderbookLookupError | None = None
-        successful_fetches = 0
-        for step_delay in _ORDERBOOK_POLL_DELAYS:
-            time.sleep(step_delay)
+        for delay in _ORDERBOOK_POLL_DELAYS:
+            time.sleep(delay)
             try:
-                found = find_order_by_tag(self.client, tag)
-            except OrderbookLookupError as exc:
-                last_lookup_error = exc
-                continue
-            successful_fetches += 1
-            if found is not None:
-                return found
-        if successful_fetches == 0 and last_lookup_error is not None:
-            # Every poll failed — raise so we don't blindly re-place.
-            raise last_lookup_error
-        return None
+                return find_sent_order(self.client, order, sent_at)
+            except OrderOutcomeUnknown as exc:
+                unknown = exc
+        raise unknown

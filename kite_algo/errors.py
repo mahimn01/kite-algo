@@ -79,14 +79,19 @@ _SUGGESTED_ACTIONS: dict[str, str] = {
         "Re-run with `--help` to see the expected flags. Every destructive "
         "command requires `--yes`."
     ),
+    "OUTCOME_UNKNOWN": (
+        "Do NOT retry. Kite may have taken the order. `error.message` says "
+        "how to check and what a person can do then."
+    ),
     "UNAVAILABLE": (
-        "Kite OMS or network appears flaky. Retry with exponential backoff. "
-        "For order placement, first GET /orders and match on `tag` to avoid "
-        "double-fills."
+        "Kite OMS or network appears flaky. Reads can be retried with "
+        "exponential backoff. A command that places or creates something may "
+        "have gone through, so check Kite before repeating it."
     ),
     "TRANSIENT": (
-        "Transient error (timeout / 429 / 5xx). Retry with backoff; for "
-        "orders, confirm via orderbook before retrying."
+        "Transient error (timeout / 429 / 5xx). Retry reads with backoff. A "
+        "command that places or creates something may have gone through, so "
+        "check Kite before repeating it."
     ),
     "INTERNAL": (
         "Unexpected error inside kite-algo. Capture `request_id`, `message`, "

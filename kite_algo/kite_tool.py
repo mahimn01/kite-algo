@@ -42,13 +42,16 @@ from kite_algo.resilience import (
     IdempotentOrderPlacer,
     KiteRateLimiter,
     ModificationLimitExceeded,
+    OrderNotListed,
+    OrderOutcomeUnknown,
     RateLimitedKiteClient,
-    find_order_by_tag,
     new_order_tag,
     record_modification,
     retry_with_backoff,
+    was_refused,
 )
 from kite_algo.halt import (
+    HaltActive,
     assert_not_halted,
     clear_halt,
     parse_duration,
@@ -2831,14 +2834,20 @@ def _require_write_authorized(
     return False
 
 
+# Zerodha advises to look for an order without an answer for at least this long:
+# https://forum.kite.trade/t/how-to-handle-400-order-request-timed-out-kiteexception-when-placing-a-cover-order/6967
+_RESEND_AFTER_SECONDS = 60
+
+
 def cmd_place(args: argparse.Namespace) -> int:
     """Place a single order via Kite Connect.
 
     Pipeline:
       1. Pre-flight validation (local — no API call).
       2. --dry-run: skip to order_margins() preview and return.
-      3. Auto-generate tag if not provided (for idempotent retry).
-      4. IdempotentOrderPlacer: rate-limit, place, check orderbook on transient failure.
+      3. Auto-generate tag if not provided (to find the order in the order list).
+      4. IdempotentOrderPlacer: rate-limit, send once, look for the order if
+         Kite's answer doesn't come through. Exit 14 if it isn't found.
       5. --wait-for-fill: poll order_history until COMPLETE / REJECTED / CANCELLED.
     """
     _require_yes(args, "place an order")
@@ -2960,77 +2969,130 @@ def cmd_place(args: argparse.Namespace) -> int:
         _emit(preview, args.format, cmd=args.cmd)
         return 0
 
-    # --- 4. Idempotent placement -------------------------------------------
+    # --- 4. Place it once ---------------------------------------------------
     #
-    # Two layers of idempotency:
-    #   a) --idempotency-key KEY: durable, survives process restart.
-    #      Stored in data/idempotency.sqlite. On retry with the same key
-    #      we short-circuit if the prior attempt completed, or derive the
-    #      same tag to coax IdempotentOrderPlacer's orderbook lookup into
-    #      finding the in-flight order.
-    #   b) tag / IdempotentOrderPlacer: in-process retry with orderbook
-    #      polling on transient failure. Covers the single-invocation case.
+    # An order is sent once. If Kite's answer doesn't come through and the
+    # order isn't in the order list either, nobody knows whether Kite took it.
+    # The tool then stops and says so, because the order can still show up.
+    #
+    # --idempotency-key KEY keeps a record in data/idempotency.sqlite, so that
+    # repeating the command is safe. What the repeat does depends on what
+    # happened to the order before:
+    #   - Kite took it: show the stored result.
+    #   - Unknown: only look for it. --confirm-resend sends it once more if
+    #     it isn't in the list.
+    #   - Refused or never sent: the key is free again.
     #
     # If --tag is given explicitly, it wins over the key-derived tag.
 
-    idem_store: IdempotencyStore | None = None
-    existing = None
-    idem_key = getattr(args, "idempotency_key", None)
-    if idem_key:
-        idem_store = IdempotencyStore()
-        existing = idem_store.lookup(idem_key)
-        if existing is not None and existing.completed:
-            # Previous attempt already completed — replay the stored result.
-            replayed = existing.result or {}
-            if isinstance(replayed, dict):
-                replayed = {**replayed, "replayed": True,
-                            "first_seen_at_ms": existing.first_seen_at_ms}
-                _set_audit_context(
-                    args,
-                    kite_order_id=replayed.get("order_id"),
-                    replayed=True,
-                    final_status=replayed.get("final_status"),
-                )
-            _emit(replayed, args.format, cmd=args.cmd)
-            return existing.exit_code or 0
+    idem_key = args.idempotency_key
+    idem_store = IdempotencyStore() if idem_key else None
+    if args.confirm_resend and (idem_store is None or idem_store.lookup(idem_key) is None):
+        raise SystemExit(
+            "--confirm-resend is only for an order that was sent before with the "
+            "same --idempotency-key, and there is none. Nothing was sent."
+        )
 
     tag = args.tag
     if tag is None:
         tag = derive_tag_from_key(idem_key) if idem_key else new_order_tag()
-
-    request_snapshot = {
+    order: dict[str, Any] = {
+        "variety": args.variety,
         "exchange": args.exchange,
         "tradingsymbol": args.tradingsymbol,
         "transaction_type": args.transaction_type,
-        "order_type": args.order_type,
         "quantity": args.quantity,
         "product": args.product,
-        "variety": args.variety,
+        "order_type": args.order_type,
         "tag": tag,
         **extras,
     }
-    if idem_store is not None and idem_key:
-        idem_store.record_attempt(
-            key=idem_key, cmd="place", request=request_snapshot, tag=tag,
-        )
+
+    earlier = None
+    if idem_store is not None:
+        while earlier is None and not idem_store.record_attempt(
+            key=idem_key, cmd="place", request=order, tag=tag,
+        ):
+            earlier = idem_store.lookup(idem_key)  # None if it was freed just now
+    if earlier is not None:
+        is_same = {**json.loads(earlier.request_json), "tag": tag} == order
+        tag = order["tag"] = earlier.tag
+        if not is_same:
+            open_text = "" if earlier.completed else (
+                " It is unknown whether Kite took that one, so look for it with "
+                "`orders` or in the Kite app first."
+            )
+            raise SystemExit(
+                f"--idempotency-key {idem_key} was used for another order, tag {tag}."
+                f"{open_text} Nothing was sent. Use a new key for this one."
+            )
+
+    if earlier is not None and earlier.completed:
+        # Previous attempt already completed — replay the stored result.
+        replayed = earlier.result or {}
+        if isinstance(replayed, dict):
+            replayed = {**replayed, "replayed": True,
+                        "first_seen_at_ms": earlier.first_seen_at_ms}
+            _set_audit_context(
+                args,
+                kite_order_id=replayed.get("order_id"),
+                replayed=True,
+                final_status=replayed.get("final_status"),
+            )
+        _emit(replayed, args.format, cmd=args.cmd)
+        return earlier.exit_code or 0
 
     placer = IdempotentOrderPlacer(client, rate_limiter=_RATE_LIMITER)
+    resent = False
     try:
-        order_id = placer.place(
-            variety=args.variety,
-            exchange=args.exchange,
-            tradingsymbol=args.tradingsymbol,
-            transaction_type=args.transaction_type,
-            quantity=args.quantity,
-            product=args.product,
-            order_type=args.order_type,
-            tag=tag,
-            look_first=existing is not None,
-            **extras,
-        )
+        if earlier is None:
+            order_id = placer.place(**order)
+        else:
+            sent_at = earlier.first_seen_at_ms / 1000
+            try:
+                order_id = placer.find_sent(order, sent_at)
+                print(f"Kite already has this order: {order_id}. Nothing was sent now.",
+                      file=sys.stderr)
+            except OrderNotListed:
+                if not args.confirm_resend or time.time() - sent_at < _RESEND_AFTER_SECONDS:
+                    raise
+                if not idem_store.claim_resend(idem_key):
+                    raise OrderOutcomeUnknown(
+                        order, "--confirm-resend was already used with this key.",
+                    )
+                resent = True
+                order_id = placer.place(**order)
+    except OrderOutcomeUnknown as exc:
+        _set_audit_context(args, tag=tag, outcome_uncertain=True)
+        if idem_store is None:
+            next_step = (
+                f"Wait at least {_RESEND_AFTER_SECONDS} seconds. If Kite still doesn't "
+                f"have it then, run the command again to send it once more."
+            )
+        elif isinstance(exc, OrderNotListed) and not resent:
+            next_step = (
+                f"Wait until {_RESEND_AFTER_SECONDS} seconds after the first attempt. If "
+                f"Kite still doesn't have it then, repeat the command with the same key "
+                f"and --confirm-resend to send it once more."
+            )
+        else:
+            next_step = (
+                "Repeat the command with the same key to look for it again, which "
+                "sends nothing. If you are sure that Kite doesn't have it, use a "
+                "new key to send it once more."
+            )
+        exc.args = (f"{exc} {next_step}",)
+        raise
+    except KeyboardInterrupt:
+        print(f"Interrupted. Kite may have taken the order, tag {tag}. Look for it "
+              f"with `orders` or in the Kite app.", file=sys.stderr)
+        raise
     except Exception as exc:
-        # On failure the idempotency row stays incomplete — a retry with the
-        # same key will try again (and benefit from orderbook-lookup dedup).
+        halted = isinstance(exc, HaltActive)
+        if idem_store is not None and (halted or was_refused(exc)):
+            idem_store.release(idem_key)
+        if halted:
+            raise
         print(f"ERROR: place_order failed: {exc}", file=sys.stderr)
         return 1
 
@@ -4103,15 +4165,23 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--disclosed-quantity", type=int, default=None)
     s.add_argument("--iceberg-legs", type=int, default=None)
     s.add_argument("--iceberg-quantity", type=int, default=None)
-    s.add_argument("--tag", default=None, help="Order tag (auto-generated if omitted; used for idempotency)")
+    s.add_argument("--tag", default=None,
+                   help="Order tag (auto-generated if omitted). Marks the order in Kite's order list.")
     s.add_argument(
         "--idempotency-key",
         default=None,
         metavar="KEY",
-        help="Durable idempotency key. On retry with the same key the "
-             "prior attempt's result is replayed from the local SQLite cache. "
-             "Also used to deterministically derive the Kite tag, so "
-             "orderbook-based dedup still works across process restarts.",
+        help="Makes it safe to repeat the command: one key sends one order. "
+             "If Kite took it, a repeat shows the stored result. If that is "
+             "unknown (exit code 14), a repeat only looks for the order.",
+    )
+    s.add_argument(
+        "--confirm-resend",
+        action="store_true",
+        help="Send an order once more whose outcome is unknown. Only after you "
+             "have checked that Kite doesn't have it. Needs the same "
+             f"--idempotency-key, works from {_RESEND_AFTER_SECONDS} seconds after the "
+             "first attempt and once per key. Looks for the order again first.",
     )
     s.add_argument("--group-id", default=None,
                    help="Attach this order to a multi-leg group (see `group-start`). "

@@ -4,27 +4,33 @@ from __future__ import annotations
 
 import threading
 import time
+from datetime import datetime
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
 
 from kite_algo import resilience
 from kite_algo.halt import HaltActive, write_halt
+from kite_algo.market_rules import IST
 from kite_algo.resilience import (
     IdempotentOrderPlacer,
     KiteRateLimiter,
     ModificationLimitExceeded,
     OrderbookLookupError,
+    OrderNotListed,
+    OrderOutcomeUnknown,
     RateLimitedKiteClient,
     SlidingWindowLimiter,
     TokenBucket,
     _is_transient_error,
-    find_order_by_tag,
+    find_sent_order,
     get_modification_count,
     new_order_tag,
     record_modification,
     reset_modification_counts,
     retry_with_backoff,
+    was_refused,
 )
 
 
@@ -265,50 +271,162 @@ class TestOrderTag:
         assert len(tags) == 500
 
 
-class TestFindOrderByTag:
-    def test_finds_matching_tag(self) -> None:
-        client = Mock()
-        client.orders.return_value = [
-            {"order_id": "ORD1", "tag": "OTHER"},
-            {"order_id": "ORD2", "tag": "KAABC123"},
-            {"order_id": "ORD3", "tag": "MORE"},
-        ]
-        found = find_order_by_tag(client, "KAABC123")
-        assert found is not None
-        assert found["order_id"] == "ORD2"
+# ---------------------------------------------------------------------------
+# Did Kite refuse the order?
+# ---------------------------------------------------------------------------
 
-    def test_returns_none_when_absent(self) -> None:
-        client = Mock()
-        client.orders.return_value = [{"order_id": "O1", "tag": "DIFF"}]
-        assert find_order_by_tag(client, "MISSING") is None
+def _kite_error(name: str, message: str, code: int | None = None) -> Exception:
+    """An error as the Kite library raises it. `code` is the HTTP status of the answer."""
+    return type(name, (Exception,), {} if code is None else {"code": code})(message)
 
-    def test_handles_orderbook_failure_raises(self) -> None:
-        """API error must NOT be confused with 'not found'. Raise explicitly
-        so the caller can decide whether to retry place_order or abort.
-        """
+
+# Zerodha has sent this with code 400 for orders that went through.
+_TIMED_OUT = "Order request timed out. Please check the order book and confirm before placing again"
+
+
+class TestWasRefused:
+    @pytest.mark.parametrize("name, message, code", [
+        ("InputException", "Invalid `quantity`", 400),
+        ("OrderException", "Price is outside the circuit limits", 400),
+        ("GeneralException", "Insufficient funds. Check the orderbook for open orders.", 400),
+        ("TokenException", "Incorrect `api_key` or `access_token`", 403),
+        ("NetworkException", "Too many requests", 429),
+    ])
+    def test_kite_said_no(self, name: str, message: str, code: int) -> None:
+        assert was_refused(_kite_error(name, message, code))
+
+    @pytest.mark.parametrize("name, message, code", [
+        ("OrderException", _TIMED_OUT, 400),
+        ("GeneralException", _TIMED_OUT, 400),
+        ("NetworkException", "No response from server with error code: ECONNABORTED", 400),
+        ("NetworkException", "Service unavailable", 503),
+        ("OrderException", "Something went wrong", 500),
+        ("GeneralException", "Something went wrong", 500),
+        ("DataException", "Unknown Content-Type (text/html)", 502),
+        ("ReadTimeout", "Read timed out. (read timeout=7)", None),
+        ("ConnectionError", "Connection aborted.", None),
+        ("KeyError", "order_id", None),
+    ])
+    def test_kite_may_have_taken_it(self, name: str, message: str, code: int | None) -> None:
+        assert not was_refused(_kite_error(name, message, code))
+
+
+# ---------------------------------------------------------------------------
+# Finding an order that was sent
+# ---------------------------------------------------------------------------
+
+_SENT_AT = datetime(2026, 12, 24, 10, 0, 0, 400_000, tzinfo=IST).timestamp()
+_SENT = {
+    "variety": "regular", "exchange": "NSE", "tradingsymbol": "RELIANCE",
+    "transaction_type": "BUY", "quantity": 1, "product": "CNC",
+    "order_type": "LIMIT", "price": 1340.0, "tag": "KA1",
+}
+
+
+def _row(**changes: Any) -> dict[str, Any]:
+    """The order above as Kite's order list shows it."""
+    return {
+        **_SENT, "order_id": "O1", "status": "OPEN", "tags": ["KA1"], "modified": False,
+        "order_timestamp": "2026-12-24 10:00:01", "exchange_timestamp": "2026-12-24 10:00:01",
+        **changes,
+    }
+
+
+def _at(when: str | None) -> dict[str, str | None]:
+    return {"order_timestamp": when, "exchange_timestamp": when}
+
+
+class TestFindSentOrder:
+    @pytest.fixture(autouse=True)
+    def a_minute_later(self, monkeypatch) -> None:
+        monkeypatch.setattr(resilience, "now_ist", lambda: datetime(2026, 12, 24, 10, 1, tzinfo=IST))
+
+    def _find(self, *rows: dict[str, Any], order: dict[str, Any] = _SENT) -> str:
+        client = Mock()
+        client.orders.return_value = list(rows)
+        return find_sent_order(client, order, _SENT_AT)
+
+    @pytest.mark.parametrize("changes", [
+        {},
+        {"tag": "ka1", "tags": None},
+        {"tag": None, "tags": ["mktp", "KA1"]},                      # Kite adds tags of its own
+        {"price": 1340},
+        _at("2026-12-24 10:02:30"),                                  # it can show up minutes later
+        {"order_timestamp": datetime(2026, 12, 24, 10, 0, 1)},       # the library makes datetimes
+        {"status": "REJECTED", "exchange_timestamp": None},
+    ])
+    def test_takes_the_order_that_fits(self, changes: dict[str, Any]) -> None:
+        assert self._find(_row(**changes)) == "O1"
+
+    def test_market_order_that_is_listed_with_a_price(self) -> None:
+        order = {k: v for k, v in _SENT.items() if k != "price"} | {"order_type": "MARKET"}
+        assert self._find(_row(order_type="LIMIT", price=1353.4), order=order) == "O1"
+
+    def test_iceberg_order_is_listed_with_the_size_of_one_leg(self) -> None:
+        order = {**_SENT, "variety": "iceberg", "quantity": 1000, "iceberg_quantity": 200}
+        assert self._find(_row(quantity=200), order=order) == "O1"
+
+    @pytest.mark.parametrize("changes", [
+        {"tag": "OTHER", "tags": ["OTHER"]},
+        {"tag": None, "tags": None},
+        {"exchange": "BSE"},
+        {"tradingsymbol": "INFY"},
+        {"transaction_type": "SELL"},
+        _at("2026-12-24 09:15:38"),
+        # Cancelled just now, which moves order_timestamp, but older than ours.
+        {"status": "CANCELLED", "order_timestamp": "2026-12-24 10:00:02",
+         "exchange_timestamp": "2026-12-24 09:15:38"},
+    ])
+    def test_does_not_take_another_order(self, changes: dict[str, Any]) -> None:
+        with pytest.raises(OrderNotListed):
+            self._find(_row(**changes))
+
+    @pytest.mark.parametrize("changes", [
+        {"quantity": 2},
+        {"price": 1341.0},
+        {"product": "MIS"},
+        {"modified": True},
+        {"status": "CANCELLED", "exchange_timestamp": None},
+        _at("2026-12-24 09:59:58"),
+        _at("2026-12-24 11:00:00"),
+        _at(None),
+    ])
+    def test_names_an_order_that_could_be_it(self, changes: dict[str, Any]) -> None:
+        with pytest.raises(OrderOutcomeUnknown, match="O1") as info:
+            self._find(_row(**changes))
+        assert not isinstance(info.value, OrderNotListed)
+
+    def test_two_orders_that_fit(self) -> None:
+        with pytest.raises(OrderOutcomeUnknown, match="O1.*O2"):
+            self._find(_row(), _row(order_id="O2"))
+
+    def test_the_one_that_fits_among_others(self) -> None:
+        older = _row(order_id="O0", **_at("2026-12-24 09:15:38"))
+        bigger = _row(order_id="O2", quantity=2)
+        assert self._find(older, bigger, _row()) == "O1"
+
+    @pytest.mark.parametrize("rows, expected", [
+        ([], "minutes later"),
+        ([_row(order_id="O0", **_at("2026-12-24 09:15:38"))], "older.*O0"),
+    ])
+    def test_says_why_a_missing_order_can_still_exist(
+        self, rows: list[dict[str, Any]], expected: str,
+    ) -> None:
+        with pytest.raises(OrderNotListed, match=expected):
+            self._find(*rows)
+
+    def test_list_of_another_day_says_nothing(self, monkeypatch) -> None:
+        """Kite empties the list every day, and the order may have been filled."""
+        monkeypatch.setattr(resilience, "now_ist", lambda: datetime(2026, 12, 25, 9, 0, tzinfo=IST))
+        with pytest.raises(OrderOutcomeUnknown, match="2026-12-24.*positions") as info:
+            self._find()
+        assert not isinstance(info.value, OrderNotListed)
+
+    def test_list_that_cannot_be_read(self) -> None:
         client = Mock()
         client.orders.side_effect = Exception("API down")
-        with pytest.raises(OrderbookLookupError):
-            find_order_by_tag(client, "ANY")
-
-    def test_case_insensitive_tag_match(self) -> None:
-        """Some SDK paths normalise tag case; matching must be robust."""
-        client = Mock()
-        client.orders.return_value = [
-            {"order_id": "O1", "tag": "kaabc123"},  # lowercase
-        ]
-        found = find_order_by_tag(client, "KAABC123")
-        assert found is not None
-        assert found["order_id"] == "O1"
-
-    def test_none_tag_row_does_not_crash(self) -> None:
-        """Orderbook rows with tag=None must be skipped, not crash on .upper()."""
-        client = Mock()
-        client.orders.return_value = [
-            {"order_id": "O1", "tag": None},
-            {"order_id": "O2", "tag": "KAX"},
-        ]
-        assert find_order_by_tag(client, "KAX")["order_id"] == "O2"
+        with pytest.raises(OrderbookLookupError, match="API down"):
+            find_sent_order(client, _SENT, _SENT_AT)
 
 
 # ---------------------------------------------------------------------------
@@ -316,6 +434,29 @@ class TestFindOrderByTag:
 # ---------------------------------------------------------------------------
 
 class TestIdempotentOrderPlacer:
+    @pytest.fixture(autouse=True)
+    def no_waiting(self, monkeypatch) -> None:
+        monkeypatch.setattr(resilience, "_ORDERBOOK_POLL_DELAYS", (0.0,) * 5)
+
+    def _kite_without_an_answer(self, error: Exception, *looks: Exception | bool) -> Mock:
+        """Kite, with `error` in place of its answer to an order.
+
+        `looks` is what the order list does each time: fail, show the order or not.
+        """
+        client = Mock()
+        client.place_order.side_effect = error
+
+        def look(result: Exception | bool) -> list[dict[str, Any]]:
+            if isinstance(result, Exception):
+                raise result
+            now = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S")
+            tag = client.place_order.call_args.kwargs["tag"]
+            return [_row(tag=tag, **_at(now))] if result else []
+
+        steps = iter(looks)
+        client.orders.side_effect = lambda: look(next(steps))
+        return client
+
     def _base_args(self):
         return {
             "variety": "regular",
@@ -374,46 +515,9 @@ class TestIdempotentOrderPlacer:
         limiter.wait_order.assert_called_once()
         client.place_order.assert_not_called()
 
-    def test_look_first_returns_an_order_already_in_the_book(self, monkeypatch) -> None:
-        monkeypatch.setattr(resilience, "_ORDERBOOK_POLL_DELAYS", (0.0,))
-        client = Mock()
-        client.orders.return_value = [{"order_id": "ORD_1", "tag": "KA1"}]
-
-        order_id = IdempotentOrderPlacer(client).place(
-            **self._base_args(), tag="KA1", look_first=True,
-        )
-
-        assert order_id == "ORD_1"
-        client.place_order.assert_not_called()
-
-    def test_look_first_places_when_the_book_has_no_match(self, monkeypatch) -> None:
-        monkeypatch.setattr(resilience, "_ORDERBOOK_POLL_DELAYS", (0.0,))
-        client = Mock()
-        client.orders.return_value = [{"order_id": "ORD_1", "tag": "OTHER"}]
-        client.place_order.return_value = "ORD_2"
-
-        order_id = IdempotentOrderPlacer(client).place(
-            **self._base_args(), tag="KA1", look_first=True,
-        )
-
-        assert order_id == "ORD_2"
-        assert "look_first" not in client.place_order.call_args.kwargs
-
-    def test_look_first_sends_nothing_when_the_book_is_unreadable(self, monkeypatch) -> None:
-        monkeypatch.setattr(resilience, "_ORDERBOOK_POLL_DELAYS", (0.0,))
-        client = Mock()
-        client.orders.side_effect = Exception("offline")
-
-        with pytest.raises(OrderbookLookupError):
-            IdempotentOrderPlacer(client).place(
-                **self._base_args(), tag="KA1", look_first=True,
-            )
-        client.place_order.assert_not_called()
-
     def test_no_retry_on_input_exception(self) -> None:
         client = Mock()
-        InputException = type("InputException", (Exception,), {})
-        client.place_order.side_effect = InputException("bad quantity")
+        client.place_order.side_effect = _kite_error("InputException", "bad quantity", 400)
         placer = IdempotentOrderPlacer(client)
 
         with pytest.raises(Exception):
@@ -423,109 +527,53 @@ class TestIdempotentOrderPlacer:
 
     def test_no_retry_on_order_exception(self) -> None:
         client = Mock()
-        OrderException = type("OrderException", (Exception,), {})
-        client.place_order.side_effect = OrderException("insufficient margin")
+        client.place_order.side_effect = _kite_error("OrderException", "insufficient margin", 400)
         placer = IdempotentOrderPlacer(client)
 
         with pytest.raises(Exception):
             placer.place(**self._base_args())
         assert client.place_order.call_count == 1
 
-    def test_transient_error_checks_orderbook_first(self) -> None:
-        """Simulates: place_order times out, but order actually reached OMS."""
-        client = Mock()
-        NetworkException = type("NetworkException", (Exception,), {})
-        client.place_order.side_effect = NetworkException("timeout")
+    @pytest.mark.parametrize("looks", [
+        [True],
+        [False, False, True],
+        [Exception("flaky"), Exception("flaky"), True],
+    ])
+    def test_order_without_an_answer_is_found_in_the_list(self, looks) -> None:
+        """The answer got lost, but Kite has the order."""
+        client = self._kite_without_an_answer(_kite_error("ReadTimeout", "Read timed out."), *looks)
 
-        # Orderbook has our order (by tag) — so we return its ID, don't retry.
-        client.orders.return_value = [
-            {"order_id": "ORD_FOUND", "tag": "PLACEHOLDER_WILL_REPLACE", "status": "OPEN"},
-        ]
-        placer = IdempotentOrderPlacer(client)
-
-        # Patch the orderbook return to use the auto-generated tag after it's created.
-        # We do this by intercepting the call.
-        real_place = client.place_order
-        observed_tag: list[str] = []
-
-        def capture_then_fail(*args, **kwargs):
-            observed_tag.append(kwargs["tag"])
-            # Also update the orderbook mock to match the captured tag
-            client.orders.return_value = [
-                {"order_id": "ORD_FOUND", "tag": kwargs["tag"], "status": "OPEN"},
-            ]
-            raise NetworkException("timeout")
-
-        client.place_order.side_effect = capture_then_fail
-
-        order_id = placer.place(**self._base_args())
-        assert order_id == "ORD_FOUND"  # Returned from orderbook, not retried
-
-    def test_transient_error_retries_when_orderbook_empty(self) -> None:
-        """Simulates: first attempt fails, orderbook empty, second attempt succeeds."""
-        client = Mock()
-        NetworkException = type("NetworkException", (Exception,), {})
-
-        # First call: fail with transient. Second call: succeed.
-        client.place_order.side_effect = [
-            NetworkException("timeout"),
-            "ORD_SUCCESS",
-        ]
-        # Orderbook empty — safe to retry.
-        client.orders.return_value = []
-
-        placer = IdempotentOrderPlacer(client)
-        order_id = placer.place(**self._base_args())
-
-        assert order_id == "ORD_SUCCESS"
-        assert client.place_order.call_count == 2
-
-    def test_orderbook_propagation_delay(self, monkeypatch) -> None:
-        """Simulates: OMS lag — order isn't in orderbook immediately but
-        appears after a few polls. The placer must poll patiently and NOT
-        retry once it finds the order.
-        """
-        # Speed up the poll delays so the test doesn't take 7s.
-        import kite_algo.resilience as R
-        monkeypatch.setattr(R, "_ORDERBOOK_POLL_DELAYS", (0.01, 0.01, 0.01, 0.01, 0.01))
-
-        client = Mock()
-        NetworkException = type("NetworkException", (Exception,), {})
-
-        captured_tag: list[str] = []
-
-        def place_side_effect(*a, **kw):
-            captured_tag.append(kw["tag"])
-            raise NetworkException("timeout")
-
-        # orders() returns empty for the first 3 calls, then has the order.
-        call_count = {"n": 0}
-        def orders_side_effect():
-            call_count["n"] += 1
-            if call_count["n"] < 3:
-                return []
-            return [{"order_id": "ORD_LATE", "tag": captured_tag[0], "status": "OPEN"}]
-
-        client.place_order.side_effect = place_side_effect
-        client.orders.side_effect = orders_side_effect
-
-        placer = IdempotentOrderPlacer(client)
-        order_id = placer.place(**self._base_args())
-
-        assert order_id == "ORD_LATE"
-        # Must NOT have retried place_order since we found it via polling
+        assert IdempotentOrderPlacer(client).place(**self._base_args()) == "O1"
         assert client.place_order.call_count == 1
-        # Must have polled orders() multiple times
-        assert client.orders.call_count >= 3
+        assert client.orders.call_count == len(looks)
+
+    def test_order_that_is_not_in_the_list_is_not_sent_again(self) -> None:
+        """It can still show up there after the last look."""
+        client = self._kite_without_an_answer(
+            _kite_error("NetworkException", "connection dropped", 503), *[False] * 5,
+        )
+        with pytest.raises(OrderNotListed, match="BUY 1 NSE:RELIANCE, tag KA1"):
+            IdempotentOrderPlacer(client).place(**self._base_args(), tag="KA1")
+        assert client.place_order.call_count == 1
+
+    def test_older_order_with_the_same_tag_is_not_taken(self) -> None:
+        client = self._kite_without_an_answer(_kite_error("ReadTimeout", "Read timed out."))
+        client.orders.side_effect = None
+        client.orders.return_value = [_row(**_at("2026-12-24 09:15:38"))]
+        with pytest.raises(OrderNotListed):
+            IdempotentOrderPlacer(client).place(**self._base_args(), tag="KA1")
+
+    def test_timeout_that_looks_like_a_refusal(self) -> None:
+        client = self._kite_without_an_answer(_kite_error("OrderException", _TIMED_OUT, 400), True)
+        assert IdempotentOrderPlacer(client).place(**self._base_args()) == "O1"
 
     def test_general_exception_is_not_transient(self) -> None:
         """GeneralException must NOT trigger retry (reviewer finding #9)."""
         client = Mock()
-        GeneralException = type("GeneralException", (Exception,), {})
-        client.place_order.side_effect = GeneralException("account blocked")
+        client.place_order.side_effect = _kite_error("GeneralException", "account blocked", 403)
         placer = IdempotentOrderPlacer(client)
 
-        with pytest.raises(Exception):
+        with pytest.raises(Exception, match="account blocked"):
             placer.place(**self._base_args())
         assert client.place_order.call_count == 1
         client.orders.assert_not_called()
@@ -540,58 +588,14 @@ class TestIdempotentOrderPlacer:
             placer.place(**self._base_args())
         assert client.place_order.call_count == 1
 
-    def test_orderbook_unreachable_does_not_retry_place(self, monkeypatch) -> None:
-        """If the orderbook is unreachable throughout the whole poll window,
-        the placer must NOT retry place_order. It raises OrderbookLookupError
-        so the caller can reconcile later. This prevents double-fills.
-        """
-        import kite_algo.resilience as R
-        monkeypatch.setattr(R, "_ORDERBOOK_POLL_DELAYS", (0.01, 0.01, 0.01, 0.01, 0.01))
-
-        client = Mock()
-        NetworkException = type("NetworkException", (Exception,), {})
-        client.place_order.side_effect = NetworkException("timeout")
-        client.orders.side_effect = Exception("orderbook API down")
-
-        placer = IdempotentOrderPlacer(client)
-
+    def test_list_that_cannot_be_read_at_the_last_look(self) -> None:
+        """An empty list from seconds ago doesn't say that the order isn't there now."""
+        client = self._kite_without_an_answer(
+            _kite_error("ReadTimeout", "Read timed out."), *[False] * 4, Exception("API down"),
+        )
         with pytest.raises(OrderbookLookupError):
-            placer.place(**self._base_args())
-
-        # place_order was called ONCE. Despite the transient error, we refused
-        # to retry because we could not verify whether the order landed.
+            IdempotentOrderPlacer(client).place(**self._base_args())
         assert client.place_order.call_count == 1
-
-    def test_orderbook_flaky_but_eventually_works(self, monkeypatch) -> None:
-        """If the orderbook fails a couple of polls but then succeeds with
-        'not found', we should still be allowed to retry place_order.
-        """
-        import kite_algo.resilience as R
-        monkeypatch.setattr(R, "_ORDERBOOK_POLL_DELAYS", (0.01, 0.01, 0.01, 0.01, 0.01))
-
-        client = Mock()
-        NetworkException = type("NetworkException", (Exception,), {})
-
-        # place_order: transient first, success second.
-        client.place_order.side_effect = [
-            NetworkException("timeout"),
-            "ORD_OK",
-        ]
-
-        # orders(): error, error, empty, empty, empty → final retry succeeds.
-        call = {"n": 0}
-        def orders_sfx():
-            call["n"] += 1
-            if call["n"] <= 2:
-                raise Exception("flaky")
-            return []
-        client.orders.side_effect = orders_sfx
-
-        placer = IdempotentOrderPlacer(client)
-        order_id = placer.place(**self._base_args())
-
-        assert order_id == "ORD_OK"
-        assert client.place_order.call_count == 2
 
 
 # ---------------------------------------------------------------------------

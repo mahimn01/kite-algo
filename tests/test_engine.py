@@ -10,10 +10,11 @@ from kite_algo.broker.base import OrderResult
 from kite_algo.broker.sim import SimBroker
 from kite_algo.config import KiteConfig, TradingConfig
 from kite_algo.engine import Engine, StrategyContext
-from kite_algo.halt import clear_halt, write_halt
+from kite_algo.halt import clear_halt, read_halt, write_halt
 from kite_algo.instruments import InstrumentSpec
 from kite_algo.orders import TradeIntent
 from kite_algo.persistence import SqliteStore
+from kite_algo.resilience import OrderNotListed
 from kite_algo.risk import RiskLimits, RiskManager
 
 
@@ -339,6 +340,23 @@ class TestHaltPausesTheLoop:
         refused = SqliteStore(db).query("SELECT * FROM decisions WHERE accepted=0")
         assert len(refused) == 1
         assert "HALTED" in refused[0]["reason"]
+
+    def test_unknown_order_outcome_halts(self, monkeypatch) -> None:
+        """The strategy doesn't see the order and would send it again."""
+        order = {"transaction_type": "BUY", "quantity": 1, "exchange": "NSE",
+                 "tradingsymbol": "RELIANCE", "tag": "KA1"}
+        broker = _broker_with_open_order()
+        broker.place_order.side_effect = OrderNotListed(order, "It is not in the order list.")
+        engine = Engine(
+            broker=broker, config=_cfg(dry_run=False),
+            strategy=_Strat([[_intent(), _intent()], [_intent()]]), risk=_lax_risk(),
+        )
+        _run_loop(engine, monkeypatch, lambda: None)
+
+        assert broker.place_order.call_count == 1
+        halt = read_halt()
+        assert halt is not None
+        assert "BUY 1 NSE:RELIANCE, tag KA1" in halt.reason
 
 
 # -----------------------------------------------------------------------------

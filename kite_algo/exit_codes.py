@@ -78,6 +78,11 @@ MARKET_CLOSED = 13
 """Regular session is closed for the target exchange. Retry at next market
 open or pass --variety amo."""
 
+OUTCOME_UNKNOWN = 14
+"""An order was sent and nobody knows whether Kite took it. Never retry: a
+second order could fill too. `error.message` says how to check and what a
+person can do then."""
+
 UNAVAILABLE = 69
 """Upstream service unavailable. Corresponds to HTTP 502/503 and Kite's
 NetworkException/DataException. Retryable with backoff."""
@@ -103,7 +108,7 @@ SIGINT = 130
 # All codes we emit; useful for tests.
 ALL_CODES = frozenset({
     OK, GENERIC, USAGE, VALIDATION, HARD_REJECT, AUTH, PERMISSION,
-    LEASE, HALTED, OUT_OF_WINDOW, MARKET_CLOSED,
+    LEASE, HALTED, OUT_OF_WINDOW, MARKET_CLOSED, OUTCOME_UNKNOWN,
     UNAVAILABLE, INTERNAL, TRANSIENT, TIMEOUT, SIGINT,
 })
 
@@ -134,7 +139,9 @@ _EXCEPTION_MAP: dict[str, ClassifiedError] = {
     # attempt partially succeeded.
     "GeneralException":    ClassifiedError(INTERNAL, "INTERNAL", retryable=False),
     # Our own classes.
-    "OrderbookLookupError": ClassifiedError(UNAVAILABLE, "UNAVAILABLE", retryable=True),
+    "OrderOutcomeUnknown": ClassifiedError(OUTCOME_UNKNOWN, "OUTCOME_UNKNOWN", retryable=False),
+    "OrderbookLookupError": ClassifiedError(OUTCOME_UNKNOWN, "OUTCOME_UNKNOWN", retryable=False),
+    "OrderNotListed":      ClassifiedError(OUTCOME_UNKNOWN, "OUTCOME_UNKNOWN", retryable=False),
     "ModificationLimitExceeded": ClassifiedError(HARD_REJECT, "HARD_REJECT", retryable=False),
     "KiteSessionError":    ClassifiedError(AUTH, "AUTH", retryable=False),
     "KiteDependencyError": ClassifiedError(INTERNAL, "INTERNAL", retryable=False),

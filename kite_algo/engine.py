@@ -13,6 +13,9 @@ Runtime model:
 - On TokenException / KiteSessionError: raise a HALT via `halt.write_halt`
   and exit — a new day's login is needed. The engine never tries to self-
   reauth because Kite explicitly forbids automated login.
+- If nobody knows whether Kite took an order: raise a HALT. The strategy
+  doesn't see that order and could ask for it again. A person looks for it
+  and then runs `resume`.
 - On KeyboardInterrupt: gracefully stop, end_run, disconnect.
 """
 
@@ -26,12 +29,13 @@ from typing import Callable, Protocol
 from kite_algo.broker.base import Broker, MarketDataSnapshot
 from kite_algo.config import TradingConfig
 from kite_algo.envelope import new_request_id, parent_request_id
-from kite_algo.halt import HaltActive, assert_not_halted, read_halt
+from kite_algo.halt import HaltActive, assert_not_halted, read_halt, write_halt
 from kite_algo.instruments import InstrumentSpec
 from kite_algo.market_data import MarketDataClient, MarketDataConfig
 from kite_algo.oms import OrderManager
 from kite_algo.orders import TradeIntent
 from kite_algo.persistence import SqliteStore
+from kite_algo.resilience import OrderOutcomeUnknown
 from kite_algo.risk import RiskLimits, RiskManager, RiskViolation, risk_limits_from_env
 
 log = logging.getLogger(__name__)
@@ -250,13 +254,14 @@ class Engine:
             # so run_forever exits and the caller knows to re-login.
             name = type(exc).__name__
             if name in ("TokenException", "KiteSessionError"):
-                from kite_algo.halt import write_halt
                 write_halt(
                     reason=f"engine: {name}: {exc}",
                     by=getattr(self.strategy, "name", "engine"),
                 )
                 self._running = False
                 raise
+            if isinstance(exc, OrderOutcomeUnknown):
+                write_halt(reason=f"engine: {exc}", by=strategy_name)
             log.error("oms.submit failed: %s", exc)
             if self._store is not None and self._run_id is not None:
                 self._store.log_error(
