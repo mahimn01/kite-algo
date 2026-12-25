@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from kite_algo import resilience
+from kite_algo.halt import HaltActive, write_halt
 from kite_algo.resilience import (
     IdempotentOrderPlacer,
     KiteRateLimiter,
@@ -357,6 +358,21 @@ class TestIdempotentOrderPlacer:
 
         _, kwargs = client.place_order.call_args
         assert kwargs["tag"] == "MY_TAG"
+
+    @pytest.mark.parametrize("wrapped", [False, True])
+    def test_halt_stops_an_order_that_waits_for_the_rate_limiter(self, wrapped) -> None:
+        """The limiter is the last thing an order waits for before it is sent."""
+        client, limiter = Mock(), Mock()
+        limiter.wait_order.side_effect = lambda: write_halt(reason="test", by="pytest")
+        placer = IdempotentOrderPlacer(
+            RateLimitedKiteClient(client, limiter) if wrapped else client,
+            rate_limiter=limiter,
+        )
+
+        with pytest.raises(HaltActive):
+            placer.place(**self._base_args())
+        limiter.wait_order.assert_called_once()
+        client.place_order.assert_not_called()
 
     def test_look_first_returns_an_order_already_in_the_book(self, monkeypatch) -> None:
         monkeypatch.setattr(resilience, "_ORDERBOOK_POLL_DELAYS", (0.0,))

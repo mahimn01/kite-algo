@@ -10,6 +10,7 @@ from kite_algo.broker.base import OrderResult
 from kite_algo.broker.sim import SimBroker
 from kite_algo.config import KiteConfig, TradingConfig
 from kite_algo.engine import Engine, StrategyContext
+from kite_algo.halt import clear_halt, write_halt
 from kite_algo.instruments import InstrumentSpec
 from kite_algo.orders import TradeIntent
 from kite_algo.persistence import SqliteStore
@@ -227,6 +228,117 @@ class TestStrategyExceptions:
         halt = read_halt()
         assert halt is not None
         assert "TokenException" in halt.reason
+
+
+# -----------------------------------------------------------------------------
+# Halt
+# -----------------------------------------------------------------------------
+
+class _BuysOnce:
+    """Counts its trade as done as soon as it decides on it, as a real strategy may."""
+    name = "buys-once"
+
+    def __init__(self) -> None:
+        self.bought = False
+
+    def on_tick(self, ctx: StrategyContext) -> list[TradeIntent]:
+        if self.bought:
+            return []
+        self.bought = True
+        return [_intent()]
+
+
+def _broker_with_open_order() -> MagicMock:
+    """Takes every order as O1 and says that it is still open."""
+    broker = MagicMock()
+    broker.get_positions.return_value = []
+    broker.get_account_snapshot.return_value = Mock(
+        user_id="U", net_liquidation=100_000,
+        available_cash=100_000, margin_used=0, margin_available=100_000,
+        currency="INR",
+    )
+    broker.place_order.return_value = OrderResult(order_id="O1", status="SUBMITTED")
+    broker.get_order_status.return_value = OrderResult(order_id="O1", status="OPEN")
+    return broker
+
+
+def _run_loop(engine: Engine, monkeypatch, *between_passes) -> None:
+    """Run the loop with one step between two passes, and stop it after the last."""
+    steps = iter(between_passes)
+    monkeypatch.setattr(
+        "kite_algo.engine.time.sleep", lambda _seconds: next(steps, engine.stop)(),
+    )
+    engine.run_forever()
+
+
+class TestHaltPausesTheLoop:
+    def test_strategy_is_asked_again_after_resume(self, monkeypatch, caplog) -> None:
+        broker, strategy = SimBroker(), _BuysOnce()
+        engine = Engine(
+            broker=broker, config=_cfg(dry_run=False),
+            strategy=strategy, risk=_lax_risk(),
+        )
+        bought: list[bool] = []
+
+        def look() -> None:
+            bought.append(strategy.bought)
+
+        write_halt(reason="test", by="pytest")
+        _run_loop(engine, monkeypatch, look, look, clear_halt, look)
+
+        assert bought == [False, False, True]
+        assert len(broker.get_positions()) == 1
+        assert caplog.text.count("HALTED") == 1, "say it once, not at every pass"
+
+    def test_run_once_does_not_ask_the_strategy(self) -> None:
+        broker, strategy = SimBroker(), _BuysOnce()
+        write_halt(reason="test", by="pytest")
+        Engine(
+            broker=broker, config=_cfg(dry_run=False),
+            strategy=strategy, risk=_lax_risk(),
+        ).run_once()
+        assert not strategy.bought
+        assert broker.get_positions() == []
+
+    @pytest.mark.parametrize("seconds,checks", [(0, [1, 2, 3]), (60, [1, 1, 1])])
+    def test_open_orders_are_still_followed(self, monkeypatch, seconds, checks) -> None:
+        """At most once per interval, however fast the loop runs."""
+        monkeypatch.setattr("kite_algo.engine._HALTED_ORDER_CHECK_SECONDS", seconds)
+        broker = _broker_with_open_order()
+        engine = Engine(
+            broker=broker, config=_cfg(dry_run=False),
+            strategy=_Strat([[_intent()]]), risk=_lax_risk(),
+        )
+        seen: list[int] = []
+
+        def halt() -> None:
+            broker.get_order_status.reset_mock()
+            write_halt(reason="test", by="pytest")
+
+        def count() -> None:
+            seen.append(broker.get_order_status.call_count)
+
+        _run_loop(engine, monkeypatch, halt, count, count, count)
+        assert seen == checks
+
+    def test_halt_during_a_pass_stops_the_orders_that_are_left(self, tmp_path) -> None:
+        db = tmp_path / "trading.sqlite"
+        broker = _broker_with_open_order()
+
+        def place_and_halt(req) -> OrderResult:
+            write_halt(reason="test", by="pytest")
+            return OrderResult(order_id="O1", status="SUBMITTED")
+
+        broker.place_order.side_effect = place_and_halt
+        Engine(
+            broker=broker, config=_cfg(dry_run=False, db_path=str(db)),
+            strategy=_Strat([[_intent(), _intent()]]), risk=_lax_risk(),
+        ).run_once()
+
+        assert broker.place_order.call_count == 1
+        refused = SqliteStore(db).query("SELECT * FROM decisions WHERE accepted=0")
+        assert len(refused) == 1
+        assert "HALTED" in refused[0]["reason"]
 
 
 # -----------------------------------------------------------------------------

@@ -40,6 +40,8 @@ import threading
 import time
 from typing import Any, Callable, TypeVar
 
+from kite_algo.halt import assert_not_halted
+
 log = logging.getLogger(__name__)
 
 T = TypeVar("T")
@@ -500,14 +502,16 @@ class IdempotentOrderPlacer:
         last_exc: Exception | None = None
 
         for attempt in range(1, max_attempts + 1):
-            # Note: rate-limited via the RateLimitedKiteClient wrapper that
-            # the CLI passes in. If a plain client is used, call wait_order
-            # directly as a belt-and-braces check.
-            if not isinstance(self.client, RateLimitedKiteClient):
-                self.rate_limiter.wait_order()
+            # Wait for the rate limiter here and not inside the client's call,
+            # because a halt can start during the wait.
+            client, limiter = self.client, self.rate_limiter
+            if isinstance(client, RateLimitedKiteClient):
+                client, limiter = client._client, client._rate_limiter
+            limiter.wait_order()
+            assert_not_halted()
 
             try:
-                order_id = self.client.place_order(**payload)
+                order_id = client.place_order(**payload)
                 log.info("order placed: id=%s tag=%s attempt=%d", order_id, tag, attempt)
                 return order_id
             except Exception as exc:

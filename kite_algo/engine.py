@@ -4,6 +4,8 @@ Runtime model:
 - `connect` the broker.
 - Start a run in the persistence store (gets a run_id).
 - Loop:
+  - During a halt: don't ask the strategy, only follow the orders that are
+    already open. Go on when the halt is over.
   - Build a StrategyContext (now_epoch_s + get_snapshot callable).
   - Ask strategy for intents.
   - For each intent: validate via risk, submit via OMS, persist outcome.
@@ -24,6 +26,7 @@ from typing import Callable, Protocol
 from kite_algo.broker.base import Broker, MarketDataSnapshot
 from kite_algo.config import TradingConfig
 from kite_algo.envelope import new_request_id, parent_request_id
+from kite_algo.halt import HaltActive, assert_not_halted, read_halt
 from kite_algo.instruments import InstrumentSpec
 from kite_algo.market_data import MarketDataClient, MarketDataConfig
 from kite_algo.oms import OrderManager
@@ -32,6 +35,9 @@ from kite_algo.persistence import SqliteStore
 from kite_algo.risk import RiskLimits, RiskManager, RiskViolation, risk_limits_from_env
 
 log = logging.getLogger(__name__)
+
+# How often at most to ask the broker about open orders during a halt.
+_HALTED_ORDER_CHECK_SECONDS = 5.0
 
 
 # ---------------------------------------------------------------------------
@@ -72,6 +78,8 @@ class Engine:
     _oms: OrderManager | None = field(default=None, init=False)
     _run_id: int | None = field(default=None, init=False)
     _running: bool = field(default=False, init=False)
+    _paused: bool = field(default=False, init=False)
+    _next_order_check: float = field(default=0.0, init=False)
 
     # ----------------------------------------------------------------
     # Lifecycle
@@ -157,9 +165,36 @@ class Engine:
         except Exception as exc:
             log.warning("broker.disconnect failed: %s", exc)
 
+    def _pause_if_halted(self) -> bool:
+        """True during a halt. The strategy must not be asked then.
+
+        A strategy can record a trade when it decides on it, before the order
+        is sent. Asked during a halt, it would believe in trades that never
+        happened. Orders that are already open are still followed.
+        """
+        halt = read_halt()
+        if halt is None:
+            if self._paused:
+                log.warning("engine: the halt is over, asking the strategy again")
+            self._paused = False
+            return False
+
+        if not self._paused:
+            log.warning("engine: trading is HALTED (reason: %r by %s), pausing the strategy",
+                        halt.reason, halt.by)
+        self._paused = True
+        if time.monotonic() >= self._next_order_check:
+            self._next_order_check = time.monotonic() + _HALTED_ORDER_CHECK_SECONDS
+            failures = self._oms.reconcile()["failures"]  # type: ignore[union-attr]
+            if failures:
+                log.warning("engine: could not check open orders: %s", failures)
+        return True
+
     def _tick_once(self, ctx: StrategyContext | None = None) -> None:
         if self._md is None or self._oms is None:
             raise RuntimeError("Engine._tick_once called before _setup")
+        if self._pause_if_halted():
+            return
         ctx = ctx or StrategyContext(
             now_epoch_s=time.time(),
             get_snapshot=self._md.get_snapshot,
@@ -183,13 +218,14 @@ class Engine:
     def _handle_intent(self, intent: TradeIntent, ctx: StrategyContext) -> None:
         strategy_name = intent.strategy or getattr(self.strategy, "name", "unknown")
 
-        # 1. Risk validation.
+        # 1. Risk validation. A halt can also start while a pass is running.
         try:
+            assert_not_halted()
             self.risk.validate(intent, self.broker, ctx.get_snapshot)
-        except RiskViolation as exc:
+        except (HaltActive, RiskViolation) as exc:
             log.warning("risk reject %s: %s %s qty=%d",
-                        exc.code, intent.side, intent.instrument.kite_key,
-                        intent.quantity)
+                        getattr(exc, "code", "HALTED"), intent.side,
+                        intent.instrument.kite_key, intent.quantity)
             if self._store is not None and self._run_id is not None:
                 self._store.log_decision(
                     self._run_id, strategy=strategy_name, intent=intent,
