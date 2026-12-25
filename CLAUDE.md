@@ -18,12 +18,12 @@ pytest                                        # Run tests
 - Entry: `kite_algo/cli.py` (trading engine), `kite_algo/kite_tool.py` (data/ops CLI)
 - Broker: `kite_algo/broker/kite.py` (KiteConnect adapter)
 - Config: `kite_algo/config.py` (KiteConfig + TradingConfig with safety rails)
-- Session: `data/session.json` (Kite access token, rotates daily ~6am IST)
+- Session: `data/session.json` (Kite access token, ends every morning by 07:30 IST)
 
 ## Rules
-- **Access token expires daily.** Every morning ~6am IST, all existing tokens are invalidated by Kite. First command each day will fail until you run `kite-algo login` again. Do NOT try to auto-refresh via Selenium/TOTP — it's brittle and against Kite's ToS.
+- **Access token expires daily.** Every morning, by 07:30 IST, Kite ends all existing tokens. First command each day will fail until you run `kite-algo login` again. Do NOT try to auto-refresh via Selenium/TOTP — it's brittle and against Kite's ToS.
 - **Never commit `.env` or `data/session.json`** — both are gitignored. Both contain live credentials.
-- **Kite rate limits are strict**: 3 req/s most endpoints, 10 req/s for /quote. Always throttle batch operations.
+- **Kite rate limits are strict**: 1 req/s for /quote, /ohlc and /ltp, 3 req/s for historical data, 10 req/s for orders and everything else. Always throttle batch operations.
 - **Greeks are not provided by Kite.** Options Greeks must be computed locally via Black-Scholes. Use the shared quant code from `trading-algo` or reimplement minimal BSM here.
 - **Market hours are IST**: 9:15-15:30 equity, 9:00-23:30 MCX, 9:00-17:00 CDS. All times in `Asia/Kolkata`.
 - **Product types matter**: `CNC` (delivery), `MIS` (intraday), `NRML` (normal F&O / carry overnight). Choose deliberately — `MIS` positions are auto-squared-off at 3:20pm.
@@ -54,5 +54,6 @@ After every bug fix or correction, add a rule here to prevent repeating it.
 - **The tool's own files are found through `config.DATA_DIR`**, never through a path relative to the current folder.
 - **Exchange numbers carry their source and date.** That goes for lot sizes and quantity limits. No message promises something Kite does unless Zerodha's documentation says so.
 - **A setting never falls back to the real account.** An unknown `TRADING_BROKER` stops the tool. Tests: `tests/test_config.py`.
+- **A saved time carries its time zone.** `login` saved the computer's own time and `session` read it as Indian time. Save `now_ist()`, and compare times only after `astimezone(IST)`. Test: `tests/test_status_time.py::TestSessionEnd`.
 - **An order is open until it is finished.** Use `is_unfinished()` from `projection.py` instead of comparing with `OPEN` and `TRIGGER PENDING`, because after-market orders have other states.
 - **A change at Kite that went wrong may still have been made.** Report it with `_print_write_error()`, which says so unless Kite refused the change.

@@ -37,7 +37,7 @@ exchange/instrument differences handled by the `InstrumentSpec` adapter.
 
 ## Session lifecycle
 
-Kite Connect access tokens **expire at ~6am IST every day**. There is no
+Kite Connect access tokens **end every morning, by 07:30 IST**. There is no
 refresh token. Our flow:
 
 1. User runs `kite_tool login`

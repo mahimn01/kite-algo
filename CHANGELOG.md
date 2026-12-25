@@ -8,6 +8,7 @@
 - **Finding a sent order**: the tool recognised an order by its tag alone, so it could take an older order with the same tag for the new one. It now compares contract, side, product, quantity, price and time as well. A key that was used for a different order is refused.
 - **Simulator setting**: `TRADING_BROKER` takes only `kite` or `sim` now. Anything else used to mean the real account, and so did `sim` with the comment that `.env.example` had behind it.
 - **Cancelling everything**: `cancel-all` and `group-cancel` skipped after-market orders and orders that Kite was still working on, and `open-orders` and `status` didn't count them.
+- **End of a login**: `session` and `status` read the time of your login as Indian time, although it was saved in your computer's own. From Toronto the end they showed could be a day too early. They also disagreed with each other. Both now show the next 06:45 IST after the login, and the login time is saved with its time zone. The documents say that a token ends by 07:30 IST. Some said 6am.
 - **Lost answers**: `gtt-create`, `mf-place`, `mf-sip-create`, `alerts-create` and `convert-position` now say that Kite may have made the change when its answer got lost. They used to say only that it failed.
 - **Order speed**: the `run` loop keeps to 10 orders a second and 200 a minute. Every order used to start a new count.
 - **Halt**: cancelling and deleting work during a halt. They used to be refused. The `run` loop pauses instead of asking its strategy for orders that are then refused.

@@ -9,7 +9,7 @@ source .venv/bin/activate
 # 1. Sync repo
 git pull
 
-# 2. Re-authenticate (Kite access tokens rotate at ~6am IST)
+# 2. Re-authenticate (Kite ends every access token by 07:30 IST)
 python -m kite_algo.kite_tool login
 
 # 3. Sanity checks

@@ -76,7 +76,7 @@ class KiteBroker:
             self._client.profile()
         except Exception as exc:
             raise KiteSessionError(
-                f"Kite session invalid (token may have expired at 6am IST). "
+                f"Kite session invalid (every token ends in the morning, by 07:30 IST). "
                 f"Run `kite_tool login` to re-auth. Underlying error: {exc}"
             ) from exc
         log.info("KiteBroker connected as user=%s", self._kite_cfg.user_id or "(unset)")

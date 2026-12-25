@@ -63,7 +63,7 @@ from kite_algo.idempotency import (
     IdempotencyStore,
     derive_tag_from_key,
 )
-from kite_algo.market_rules import check_market_rules, underlying_of
+from kite_algo.market_rules import check_market_rules, now_ist, session_end_after, underlying_of
 from kite_algo.projection import (
     is_unfinished,
     parse_fields,
@@ -323,7 +323,7 @@ def _exchange_and_save(
         "email": data.get("email"),
         "broker": data.get("broker"),
         "api_key": cfg.api_key,
-        "login_time": datetime.now().isoformat(timespec="seconds"),
+        "login_time": now_ist().isoformat(timespec="seconds"),
     }
     save_session(session)
     print(f"\nAccess token saved to {session_path()}", file=sys.stderr)
@@ -591,16 +591,9 @@ def cmd_session(args: argparse.Namespace) -> int:
         return 1
     login_time_str = data.get("login_time") or ""
     try:
-        login_time = datetime.fromisoformat(login_time_str)
+        expires_hint = session_end_after(datetime.fromisoformat(login_time_str)).isoformat()
     except ValueError:
-        login_time = None
-    expires_hint = None
-    if login_time:
-        tomorrow_6am = (login_time + timedelta(days=1)).replace(hour=6, minute=0, second=0, microsecond=0)
-        if login_time.hour >= 6:
-            expires_hint = tomorrow_6am.isoformat()
-        else:
-            expires_hint = login_time.replace(hour=6, minute=0, second=0, microsecond=0).isoformat()
+        expires_hint = None
     out = {
         "user_id": data.get("user_id"),
         "user_name": data.get("user_name"),
@@ -1407,9 +1400,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     section is independent; a section with no data shows null or a
     plausible default and moves on.
     """
-    from datetime import datetime, timedelta
     from kite_algo.market_rules import (
-        IST, is_market_open, market_close_time,
+        is_market_open, market_close_time,
         mis_cutoff_for, now_ist,
         safe_login_time_today, in_token_rotation_window,
     )
@@ -1426,12 +1418,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     sess = load_session()
     if sess.get("login_time"):
         try:
-            lt = datetime.fromisoformat(sess["login_time"])
-            # Next rotation window starts 06:45 IST next day.
-            tomorrow = (lt + timedelta(days=1)).replace(
-                hour=6, minute=45, second=0, microsecond=0, tzinfo=IST,
-            )
-            session_block["expires_approx_ist"] = tomorrow.isoformat(timespec="seconds")
+            end = session_end_after(datetime.fromisoformat(sess["login_time"]))
+            session_block["expires_approx_ist"] = end.isoformat(timespec="seconds")
             session_block["login_time"] = sess["login_time"]
         except ValueError:
             pass
@@ -2144,7 +2132,7 @@ def cmd_stream(args: argparse.Namespace) -> int:
     Cross-platform stopping: uses threading.Timer + Event (not SIGALRM
     which is POSIX-only and re-entrancy-unsafe with Twisted's reactor).
     Token-related errors set the stop event and cause a non-zero exit
-    (important — tokens rotate at ~6am IST, and we do NOT want a stream
+    (important — tokens end every morning, and we do NOT want a stream
     to silently emit zero ticks for hours after expiry).
     """
     KiteTicker = _import_kiteticker()

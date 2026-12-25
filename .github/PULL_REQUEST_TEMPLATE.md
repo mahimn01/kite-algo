@@ -18,7 +18,7 @@
 
 ## Kite-specific checks
 
-- [ ] Respects Kite rate limits (3 req/s most endpoints, 10 req/s for /quote)
+- [ ] Respects Kite rate limits (1 req/s for quotes, 3 for historical data, 10 for the rest)
 - [ ] No hardcoded session tokens or api secrets
 - [ ] Daily token rotation still works (no assumptions of persistent session)
 - [ ] Market hours respected (NSE/BSE/NFO/MCX/CDS)

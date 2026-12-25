@@ -43,7 +43,7 @@ cp .env.example .env
 # Fill .env with KITE_API_KEY, KITE_API_SECRET, KITE_USER_ID
 ```
 
-### Every morning (Kite access tokens rotate at ~6 AM IST)
+### Every morning (Kite ends every access token by 07:30 IST)
 
 ```bash
 .venv/bin/python -m kite_algo.kite_tool login
@@ -164,7 +164,8 @@ of them.
 
 | Bucket | Limit |
 |--------|-------|
-| General GETs | 10 req/s |
+| Quotes (`/quote`, `/ohlc`, `/ltp`) | 1 req/s |
+| Other GETs | 10 req/s |
 | Historical data | 3 req/s |
 | Order placement | 10 req/s + 200/min + 3000/day |
 | WebSocket connections | 3 per API key |
@@ -177,7 +178,7 @@ accidentally exceed them even in tight loops.
 
 | Kite SDK exception | Classification | Retry? |
 |---|---|---|
-| `TokenException` | Hard — session rotated/invalidated (daily at 6am IST). | Never |
+| `TokenException` | Hard — session ended (every morning by 07:30 IST). | Never |
 | `InputException` | Hard — bad parameters / price outside circuit. | Never |
 | `OrderException` | Hard — OMS reject (margin, holdings, risk). | Never |
 | `PermissionException` | Hard — account lacks feature. | Never |
@@ -216,7 +217,7 @@ order_types.
 ```bash
 .venv/bin/python -m kite_algo.kite_tool session
 ```
-Shows cached session info + approximate expiry time (IST 06:00 next day).
+Shows cached session info + the earliest time the token can end (06:45 IST).
 
 #### `health`
 End-to-end probe. 6 checks: session file, credentials, API reachable, margins,
@@ -441,7 +442,7 @@ Or resolve tokens yourself:
 
 **Behaviour:**
 - Auto-reconnects via KiteTicker's built-in logic.
-- Token-related errors (6am IST rotation, 401/403) → **exit 2** (not silent
+- Token-related errors (the token ended, 401/403) → **exit 2** (not silent
   zero-tick streams).
 - `BrokenPipeError` in consumer (e.g. `| head`) → clean shutdown.
 - `--duration` uses `threading.Timer` (portable, supports floats).
@@ -720,7 +721,7 @@ TAG_BASE="BULLPUT$(date +%s)"
 ### 6. Streaming with token-rotation safety
 
 ```bash
-# Will exit with code 2 if token rotates (past 6am IST) — restart your loop.
+# Exits with code 2 when the token ends in the morning — log in again and restart your loop.
 .venv/bin/python -m kite_algo.kite_tool stream \
   --symbols NSE:RELIANCE --mode full --order-updates \
   > /var/log/kite_ticks.jsonl 2>/var/log/kite_stream.err &
@@ -750,7 +751,7 @@ symbol/exchange mismatch.
 ```
 
 ### TokenException mid-session
-**Cause**: 6am IST rotation, or another device signed in to the same user.
+**Cause**: the token ended in the morning, or another device signed in to the same user.
 **Action**: re-run `login`. `data/session.json` will be overwritten.
 
 ### OrderException: "insufficient margin"

@@ -375,6 +375,15 @@ def in_token_rotation_window(when: datetime | None = None) -> bool:
     return SESSION_ROTATION_START_IST <= t <= SESSION_ROTATION_END_IST
 
 
+def session_end_after(login: datetime) -> datetime:
+    """Earliest time at which the token from this login can end: the next start
+    of the rotation window. A login without a time zone counts as this computer's
+    own time, because that is how older session files saved it."""
+    login = login.astimezone(IST)
+    end = datetime.combine(login.date(), SESSION_ROTATION_START_IST, tzinfo=IST)
+    return end if login < end else end + timedelta(days=1)
+
+
 def safe_login_time_today(when: datetime | None = None) -> datetime:
     """Earliest safe login time today (07:30 IST). For scheduling automated
     re-auth."""

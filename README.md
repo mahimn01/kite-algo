@@ -44,7 +44,7 @@ python -m kite_algo.kite_tool ltp --symbols NSE:RELIANCE,NSE:INFY
 
 Zerodha's free Personal plan covers orders, alerts, margins and your portfolio. Live and past prices need the Connect plan, which costs ₹500 a month per app ([Zerodha's prices](https://support.zerodha.com/category/trading-and-markets/general-kite/kite-api/articles/what-are-the-charges-for-kite-apis)).
 
-Kite ends every session between 06:45 and 07:30 IST and has no way to renew one, so you log in once a day. You sign in on Zerodha's own page, and the tool catches the answer on your computer, the way `gh auth login` does. [docs/LOGIN.md](docs/LOGIN.md) explains how to log in from another computer or a phone.
+Kite ends every session in the morning, by 07:30 IST, and has no way to renew one, so you log in once a day. You sign in on Zerodha's own page, and the tool catches the answer on your computer, the way `gh auth login` does. [docs/LOGIN.md](docs/LOGIN.md) explains how to log in from another computer or a phone.
 
 ## Commands
 

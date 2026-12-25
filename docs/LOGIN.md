@@ -1,6 +1,6 @@
 # Login workflows
 
-Kite access tokens rotate every day between **06:45–07:30 IST**. There's no refresh token — every trading day needs a fresh human login. `kite-algo login` supports three ways to complete that login, so you never have to be at your trading machine.
+Every Kite access token ends in the morning, by **07:30 IST** at the latest, so log in after that. There's no refresh token — every trading day needs a fresh human login. `kite-algo login` supports three ways to complete that login, so you never have to be at your trading machine.
 
 ## What NOT to do
 
