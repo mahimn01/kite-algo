@@ -740,14 +740,31 @@ class TestUnknownOutcome:
         assert self._place(*self.KEY) == ec.OUTCOME_UNKNOWN
         assert len(kite.sent) == 1
 
-    def test_refused_resend_says_nothing_about_the_first_order(self, kite, no_minute) -> None:
+    @pytest.mark.parametrize("halted, why, sent", [
+        (False, "Insufficient funds", 2),
+        (True, "Trading is HALTED", 1),
+    ])
+    def test_failed_resend_leaves_the_first_order_unknown(
+        self, kite, no_minute, monkeypatch, capsys, halted: bool, why: str, sent: int,
+    ) -> None:
         kite.error = _LOST
         self._place(*self.KEY)
+        capsys.readouterr()
+
         kite.error = _kite_error("GeneralException", "Insufficient funds", 400)
-        assert self._place(*self.AGAIN) == ec.GENERIC
-        kite.error = None
+        limiter = Mock()
+        if halted:
+            limiter.wait_order.side_effect = lambda: write_halt(reason="test", by="pytest")
+        monkeypatch.setattr(kite_tool, "_RATE_LIMITER", limiter)
+        assert self._place(*self.AGAIN) == ec.OUTCOME_UNKNOWN
+        said = capsys.readouterr().err
+        assert why in said
+        assert "says nothing about the first attempt" in said
+
+        clear_halt()
+        kite.error = limiter.wait_order.side_effect = None
         assert self._place(*self.KEY) == ec.OUTCOME_UNKNOWN
-        assert len(kite.sent) == 2
+        assert len(kite.sent) == sent
 
     def test_order_stopped_by_a_halt_leaves_the_key_free(self, kite, monkeypatch) -> None:
         """The halt starts while the order waits for the rate limiter."""

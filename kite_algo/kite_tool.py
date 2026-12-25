@@ -3063,7 +3063,15 @@ def cmd_place(args: argparse.Namespace) -> int:
                         order, "--confirm-resend was already used with this key.",
                     )
                 resent = True
-                order_id = placer.place(**order)
+                try:
+                    order_id = placer.place(**order)
+                except OrderOutcomeUnknown:
+                    raise
+                except Exception as exc:
+                    raise OrderOutcomeUnknown(
+                        order, f"Sending it once more failed ({exc}). That says nothing "
+                               f"about the first attempt.",
+                    ) from exc
     except OrderOutcomeUnknown as exc:
         _set_audit_context(args, tag=tag, outcome_uncertain=True)
         if idem_store is None:
