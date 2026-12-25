@@ -126,6 +126,13 @@ The two options studies next to it price options with a formula, because Kite de
 
 [trading-algo](https://github.com/mahimn01/trading-algo) is the same idea for Interactive Brokers.
 
+## Known issues
+
+- The risk limits of the `run` loop also stop orders that close a position. After the daily loss limit, or with too much margin in use, close it yourself with `place` or in the Kite app.
+- The `run` loop doesn't tell its strategy what became of an order. After a halt the strategy can ask for the same order again.
+- `modify`, `gtt-create` and `gtt-modify` don't check market hours, lot size or the quantity limit. Only `place` does.
+- The tool doesn't know market holidays. It also counts MCX as closed from 23:30, although some contracts trade until 23:55 in winter.
+
 ## Tests
 
 ```bash

@@ -274,7 +274,7 @@ day change.
 Today's orders, all statuses (OPEN, COMPLETE, CANCELLED, REJECTED, etc.).
 
 #### `open-orders`
-Only `OPEN` / `TRIGGER PENDING` — filtered subset.
+Only orders that aren't finished yet. After-market and pending orders count.
 
 #### `trades`
 Today's fills.
@@ -311,7 +311,7 @@ Fills for one order (multiple if partial).
   [--validity-ttl <INT>]     # minutes, required for validity=TTL
   [--variety {regular,amo,co,iceberg,auction}]
   [--disclosed-quantity <INT>]
-  [--iceberg-legs <INT>]     # 2..50, required for iceberg
+  [--iceberg-legs <INT>]     # 2..10, required for iceberg
   [--iceberg-quantity <INT>] # legs * qty must equal quantity
   [--tag <STR>]              # auto-generated if omitted
   [--idempotency-key <STR>]  # makes it safe to repeat the command
@@ -368,12 +368,17 @@ Returns: `order_id`, `tag`, all placement params, `final_status`,
 .venv/bin/python -m kite_algo.kite_tool place \
   --exchange NSE --tradingsymbol RELIANCE \
   --transaction-type BUY --order-type LIMIT \
-  --quantity 1000 --product CNC --price 1340 \
+  --quantity 1000 --product MIS --price 1340 \
   --variety iceberg --iceberg-legs 5 --iceberg-quantity 200 \
   --yes
 ```
 
+#### `modify --order-id X --variety regular --yes`
+Modify any of `--quantity`, `--price`, `--trigger-price`, `--order-type`, `--validity`.
+
 #### `cancel --order-id X --variety regular --yes`
+
+Cancel by id.
 
 Requires the same environment and optional confirmation-token gates as
 placement. `modify`, GTT writes, alert writes, position conversion, and mutual
@@ -381,16 +386,9 @@ fund writes use the identical centralized authorization check.
 
 #### `cancel-all --yes --confirm-panic`
 
-The distinct `--confirm-panic` acknowledgement is mandatory in addition to
-all normal live-write gates.
-Cancel by id.
-
-#### `modify --order-id X --variety regular --yes`
-Modify any of `--quantity`, `--price`, `--trigger-price`, `--order-type`, `--validity`.
-
-#### `cancel-all --yes`
-Cancel every OPEN / TRIGGER PENDING order. Rate-limited. Returns structured
-result:
+Cancels every order that isn't finished yet, after-market orders included.
+`--confirm-panic` is needed on top of all normal live-write gates.
+Rate-limited. Returns structured result:
 ```json
 {
   "cancelled": ["260416190703951", "..."],
@@ -702,20 +700,21 @@ Kite has no native spread order type. Place legs as separate orders with
 matching tag prefix for reconciliation:
 
 ```bash
-TAG_BASE="BEAR_PUT_$(date +%s)"
-# Short put:
-.venv/bin/python -m kite_algo.kite_tool place \
-  --exchange NFO --tradingsymbol NIFTY26APR23800PE \
-  --transaction-type SELL --order-type LIMIT \
-  --quantity 65 --product NRML --price 50 \
-  --tag "${TAG_BASE}_S" --yes
-
-# Long put (hedge):
+# A tag has at most 20 characters
+TAG_BASE="BULLPUT$(date +%s)"
+# Long put (hedge) first, so the short one is never without it:
 .venv/bin/python -m kite_algo.kite_tool place \
   --exchange NFO --tradingsymbol NIFTY26APR23500PE \
   --transaction-type BUY --order-type LIMIT \
   --quantity 65 --product NRML --price 25 \
-  --tag "${TAG_BASE}_L" --yes
+  --tag "${TAG_BASE}L" --wait-for-fill 30 --yes
+
+# Short put, once the long one is filled:
+.venv/bin/python -m kite_algo.kite_tool place \
+  --exchange NFO --tradingsymbol NIFTY26APR23800PE \
+  --transaction-type SELL --order-type LIMIT \
+  --quantity 65 --product NRML --price 50 \
+  --tag "${TAG_BASE}S" --yes
 ```
 
 ### 6. Streaming with token-rotation safety
@@ -837,7 +836,7 @@ regardless.
 | regular | Normal order during market hours |
 | amo | After-market order (queued for next open) |
 | co | Cover order (built-in SL) |
-| iceberg | Split large order into chunks (2-50 legs) |
+| iceberg | Split large order into chunks (2-10 legs) |
 | auction | Auction market participation |
 
 ### Validities
