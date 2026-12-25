@@ -32,6 +32,7 @@ from kite_algo.market_rules import (
     lot_size,
     mis_status,
     now_ist,
+    underlying_of,
 )
 from kite_algo.orders import TradeIntent
 
@@ -249,9 +250,10 @@ class RiskManager:
                     raise RiskViolation(v.code, v.message)
 
     def _check_freeze_and_lot(self, intent: TradeIntent) -> None:
-        underlying = _underlying_for(intent.instrument)
-        if underlying is None:
+        inst = intent.instrument
+        if inst.exchange not in ("NFO", "BFO"):
             return
+        underlying = _underlying_for(inst)
 
         if self._limits.respect_freeze_qty:
             fq = freeze_qty(underlying)
@@ -265,15 +267,13 @@ class RiskManager:
                     )
 
         if self._limits.respect_lot_size:
-            ls = lot_size(underlying)
-            if ls is not None and intent.instrument.lot_size:
-                # If the intent carries the actual lot size, prefer it.
-                ls = intent.instrument.lot_size
+            # If the intent carries the contract's own lot size, prefer it.
+            ls = inst.lot_size or lot_size(underlying, inst.symbol)
             if ls is not None and not is_valid_lot_multiple(intent.quantity, ls):
                 raise RiskViolation(
                     "LOT_SIZE_MISMATCH",
                     f"quantity {intent.quantity} not a multiple of "
-                    f"{underlying} lot size {ls}",
+                    f"{inst.symbol} lot size {ls}",
                 )
 
     def _check_position_ceiling(
@@ -414,27 +414,8 @@ def _current_quantity(positions: list[Position], instrument: InstrumentSpec) -> 
     return total
 
 
-# Common Indian-derivative underlying symbols. When the tradingsymbol
-# starts with one of these, we use that as the underlying for freeze-qty /
-# lot-size lookups. Longer underlyings are listed FIRST so
-# MIDCPNIFTY/NIFTYNXT50 don't collapse to NIFTY.
-_UNDERLYING_PREFIXES = (
-    "MIDCPNIFTY", "NIFTYNXT50", "BANKNIFTY", "FINNIFTY",
-    "NIFTY", "SENSEX", "BANKEX",
-)
-
-
 def _underlying_for(instrument: InstrumentSpec) -> str | None:
-    """Extract the underlying for F&O instruments. Returns None for cash
-    equities where freeze/lot-size rules don't apply.
+    """Index of an index contract. None for stock contracts and for cash
+    equities, where the freeze and lot tables have nothing to say.
     """
-    if instrument.exchange not in ("NFO", "BFO"):
-        return None
-    sym = (instrument.symbol or "").upper()
-    for u in _UNDERLYING_PREFIXES:
-        if sym.startswith(u):
-            return u
-    # Stock F&O — underlying is the full tradingsymbol stripped of
-    # expiry + strike + CE/PE. Heuristic; in practice the instrument cache
-    # carries a `name` field (see /instruments dump) that's authoritative.
-    return None
+    return underlying_of(instrument.exchange, instrument.symbol)

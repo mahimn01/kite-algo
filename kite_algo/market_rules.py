@@ -27,6 +27,7 @@ no state. Easy to test and easy to update for rule changes.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Literal
@@ -215,7 +216,7 @@ _FREEZE_QTY: dict[str, int] = {
 }
 
 
-def freeze_qty(underlying: str) -> int | None:
+def freeze_qty(underlying: str | None) -> int | None:
     """Return the known freeze quantity for `underlying`, or None if unknown.
 
     Returning None explicitly signals "I don't know this underlying's freeze
@@ -244,23 +245,48 @@ def max_slicable_qty(underlying: str) -> int | None:
 
 # Lot sizes from Zerodha's contract lists of 24 December 2026, which need no
 # login: https://api.kite.trade/instruments/NFO and /BFO. Refresh them when an
-# exchange changes them. SENSEX is 25 from the January 2027 contracts on. Its
-# last 2026 contracts, expiring on 31 December, still trade in lots of 20.
+# exchange changes them.
 _LOT_SIZES: dict[str, int] = {
     "NIFTY": 65,
     "BANKNIFTY": 30,
     "FINNIFTY": 60,
     "MIDCPNIFTY": 120,
     "NIFTYNXT50": 25,
+    "NIFTYFPI": 1100,
     "SENSEX": 25,
+    "SENSEX50": 75,
     "BANKEX": 30,
 }
 
+# Contracts that still trade in an older size, by index and by the year in their
+# symbol. SENSEX went from 20 to 25 with the January 2027 contracts. No other
+# index in the lists had two sizes on 24 December 2026.
+_OLDER_LOT_SIZES: dict[tuple[str, str], int] = {("SENSEX", "26"): 20}
 
-def lot_size(underlying: str) -> int | None:
-    """Known lot size for `underlying`. None if unknown — defer to the
-    /instruments dump's `lot_size` column in that case."""
-    return _LOT_SIZES.get((underlying or "").upper())
+# An index symbol is the name, the year and the month or week: SENSEX26DEC... or
+# SENSEX27107... Longer names go first, because SENSEX50 is not SENSEX.
+_INDEX_SYMBOL = re.compile(
+    rf"({'|'.join(sorted(_LOT_SIZES, key=len, reverse=True))})"
+    r"\d\d([A-Z]{3}|[1-9OND]\d\d)"
+)
+
+
+def underlying_of(exchange: str, tradingsymbol: str) -> str | None:
+    """Index that an NFO or BFO contract belongs to. None for everything else."""
+    if exchange not in ("NFO", "BFO"):
+        return None
+    match = _INDEX_SYMBOL.match((tradingsymbol or "").upper())
+    return match[1] if match else None
+
+
+def lot_size(underlying: str | None, tradingsymbol: str | None = None) -> int | None:
+    """Known lot size for `underlying`, or for its contract `tradingsymbol`.
+
+    None if unknown. The `lot_size` column of the instruments list has the size
+    of every contract."""
+    name = (underlying or "").upper()
+    year = (tradingsymbol or "")[len(name):len(name) + 2]
+    return _OLDER_LOT_SIZES.get((name, year), _LOT_SIZES.get(name))
 
 
 def is_valid_lot_multiple(quantity: int, lot_size_value: int) -> bool:
@@ -361,10 +387,14 @@ def check_market_rules(
     quantity: int,
     tradingsymbol: str | None = None,
     underlying: str | None = None,
+    contract_lot_size: int | None = None,
     allow_amo: bool = False,
     when: datetime | None = None,
 ) -> list[MarketRuleViolation]:
     """Run all market-rule checks for an order about to be placed.
+
+    `contract_lot_size` is the contract's own size from the instruments list.
+    Without it the size comes from the table in this module.
 
     Returns a list of violations. Empty list = all clear. Callers decide
     whether to block (any `severity="error"`) or merely surface warnings.
@@ -420,13 +450,12 @@ def check_market_rules(
                     "warn",
                 ))
 
-    if underlying:
-        ls = lot_size(underlying)
-        if ls is not None and not is_valid_lot_multiple(quantity, ls):
-            out.append(MarketRuleViolation(
-                "LOT_SIZE_MISMATCH",
-                f"quantity {quantity} is not a multiple of {underlying} lot size {ls}.",
-                "error",
-            ))
+    ls = contract_lot_size or lot_size(underlying, tradingsymbol)
+    if ls is not None and not is_valid_lot_multiple(quantity, ls):
+        out.append(MarketRuleViolation(
+            "LOT_SIZE_MISMATCH",
+            f"quantity {quantity} is not a multiple of {tradingsymbol or underlying} lot size {ls}.",
+            "error",
+        ))
 
     return out

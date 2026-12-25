@@ -59,7 +59,7 @@ from kite_algo.idempotency import (
     IdempotencyStore,
     derive_tag_from_key,
 )
-from kite_algo.market_rules import check_market_rules
+from kite_algo.market_rules import check_market_rules, underlying_of
 from kite_algo.projection import (
     parse_fields,
     project_rows,
@@ -2470,6 +2470,18 @@ def _fetch_instruments(client: Any, exchange: str, refresh: bool = False) -> lis
     return rows
 
 
+def _listed_lot_size(exchange: str, tradingsymbol: str) -> int | None:
+    """Lot size of an NFO or BFO contract from the saved instruments list.
+
+    None when there is no fresh list. Placing an order doesn't download one."""
+    if exchange not in ("NFO", "BFO"):
+        return None
+    for row in _load_cached_instruments(exchange) or []:
+        if row.get("tradingsymbol") == tradingsymbol.upper():
+            return int(row.get("lot_size") or 0) or None
+    return None
+
+
 def cmd_instruments(args: argparse.Namespace) -> int:
     client = _new_client()
     rows = _fetch_instruments(client, args.exchange, refresh=args.refresh)
@@ -2872,21 +2884,14 @@ def cmd_place(args: argparse.Namespace) -> int:
     # Any "error" severity violation blocks the order; "warn" is surfaced but
     # allowed through. --skip-market-rules bypasses for testing / special
     # cases (e.g. intentional AMO at night).
-    underlying = None
-    if args.exchange in ("NFO", "BFO"):
-        # Derivative tradingsymbols start with the underlying. Heuristic but
-        # good enough to cover NIFTY/BANKNIFTY/FINNIFTY/SENSEX etc.
-        for u in ("MIDCPNIFTY", "NIFTYNXT50", "BANKNIFTY", "FINNIFTY", "NIFTY", "SENSEX", "BANKEX"):
-            if args.tradingsymbol.upper().startswith(u):
-                underlying = u
-                break
     if not getattr(args, "skip_market_rules", False):
         violations = check_market_rules(
             exchange=args.exchange,
             product=args.product,
             quantity=args.quantity,
             tradingsymbol=args.tradingsymbol,
-            underlying=underlying,
+            underlying=underlying_of(args.exchange, args.tradingsymbol),
+            contract_lot_size=_listed_lot_size(args.exchange, args.tradingsymbol),
             allow_amo=(args.variety == "amo"),
         )
         errors_market = [v for v in violations if v.severity == "error"]

@@ -239,6 +239,30 @@ class TestFreezeAndLot:
         )
 
 
+    @pytest.mark.parametrize("symbol, listed_lot, quantity, allowed", [
+        ("SENSEX26DEC85000CE", None, 20, True),   # expires on 31 December 2026
+        ("SENSEX26DEC85000CE", None, 25, False),
+        ("SENSEX2710785000CE", None, 25, True),
+        ("HDFCBANK27JANFUT", 750, 750, True),
+        ("HDFCBANK27JANFUT", 750, 650, False),
+        ("HDFCBANK27JANFUT", None, 650, True),    # size unknown, Kite decides
+    ])
+    def test_lot_size_of_the_contract_is_used(
+        self, symbol: str, listed_lot: int | None, quantity: int, allowed: bool,
+    ) -> None:
+        rm = RiskManager(RiskLimits(respect_mis_cutoff=False, respect_market_hours=False))
+        exchange = "BFO" if symbol.startswith("SENSEX") else "NFO"
+        intent = _intent(
+            instrument=InstrumentSpec(symbol=symbol, exchange=exchange, lot_size=listed_lot),
+            product="NRML", quantity=quantity, limit_price=50,
+        )
+        if allowed:
+            rm.validate(intent, _make_broker(), _snap_fn())
+        else:
+            with pytest.raises(RiskViolation, match="LOT_SIZE_MISMATCH"):
+                rm.validate(intent, _make_broker(), _snap_fn())
+
+
 class TestStrategyCap:
     def test_cap_fires(self) -> None:
         rm = RiskManager(RiskLimits(

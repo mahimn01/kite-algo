@@ -650,6 +650,44 @@ class TestMarketRulesEnforcement:
         assert rc == 1
         assert called["n"] == 0
 
+    @pytest.mark.parametrize("exchange, symbol, quantity, rc", [
+        ("BFO", "SENSEX26DEC85000CE", 20, 0),   # expires on 31 December 2026
+        ("BFO", "SENSEX2710785000CE", 25, 0),
+        ("BFO", "SENSEX2710785000CE", 20, 1),
+        ("NFO", "HDFCBANK26DECFUT", 650, 0),    # these two are in the saved list
+        ("NFO", "HDFCBANK27JANFUT", 650, 1),
+        ("NFO", "NIFTYFPI27JANFUT", 1100, 0),   # an index of its own, not NIFTY
+    ])
+    def test_lot_size_of_the_contract_is_used(
+        self, parser, monkeypatch, exchange: str, symbol: str, quantity: int, rc: int,
+    ) -> None:
+        from kite_algo import kite_tool as kt, market_rules as mr
+
+        kt._save_cached_instruments("NFO", [
+            {"tradingsymbol": "HDFCBANK26DECFUT", "lot_size": 650},
+            {"tradingsymbol": "HDFCBANK27JANFUT", "lot_size": 750},
+        ])
+        sent: list[int] = []
+
+        class FakePlacer:
+            def __init__(self, *a, **kw): pass
+            def place(self, **kwargs):
+                sent.append(kwargs["quantity"])
+                return "ORD_X"
+
+        monkeypatch.setattr(kt, "_new_client", lambda: object())
+        monkeypatch.setattr(kt, "IdempotentOrderPlacer", FakePlacer)
+        monkeypatch.setattr(mr, "is_market_open", lambda *a, **kw: True)
+
+        args = parser.parse_args([
+            "place", "--exchange", exchange, "--tradingsymbol", symbol,
+            "--transaction-type", "BUY", "--order-type", "LIMIT",
+            "--quantity", str(quantity), "--product", "NRML", "--price", "50",
+            "--yes",
+        ])
+        assert kt.cmd_place(args) == rc
+        assert sent == ([quantity] if rc == 0 else [])
+
     def test_skip_flag_bypasses_rules(self, parser, monkeypatch) -> None:
         """--skip-market-rules lets obviously bad orders through to the broker
         layer (for intentional testing/AMO scenarios)."""

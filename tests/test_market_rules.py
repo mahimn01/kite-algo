@@ -30,6 +30,7 @@ from kite_algo.market_rules import (
     mis_status,
     next_weekly_expiry,
     safe_login_time_today,
+    underlying_of,
     weekly_expiry_weekday,
 )
 
@@ -164,6 +165,15 @@ class TestLotSize:
     def test_unknown(self) -> None:
         assert lot_size("FOO") is None
 
+    @pytest.mark.parametrize("symbol, lot", [
+        ("SENSEX26DEC85000CE", 20),   # expires on 31 December 2026
+        ("SENSEX26DECFUT", 20),
+        ("SENSEX2710785000CE", 25),   # expires on 7 January 2027
+        ("SENSEX27JANFUT", 25),
+    ])
+    def test_sensex_lot_depends_on_the_contract(self, symbol: str, lot: int) -> None:
+        assert lot_size("SENSEX", symbol) == lot
+
     def test_is_valid_multiple(self) -> None:
         assert is_valid_lot_multiple(75, 75) is True
         assert is_valid_lot_multiple(150, 75) is True
@@ -182,6 +192,24 @@ class TestLotSize:
     def test_invalid_lot_size_raises(self) -> None:
         with pytest.raises(ValueError):
             is_valid_lot_multiple(75, 0)
+
+
+class TestUnderlyingOf:
+    @pytest.mark.parametrize("exchange, symbol, index", [
+        ("NFO", "NIFTY26DEC26000CE", "NIFTY"),
+        ("NFO", "NIFTY2710526000PE", "NIFTY"),
+        ("NFO", "nifty27janfut", "NIFTY"),
+        ("NFO", "NIFTYNXT5027JANFUT", "NIFTYNXT50"),
+        ("NFO", "NIFTYFPI27JANFUT", "NIFTYFPI"),
+        ("NFO", "MIDCPNIFTY27JAN14000CE", "MIDCPNIFTY"),
+        ("BFO", "SENSEX2710785000CE", "SENSEX"),
+        ("BFO", "SENSEX5027JANFUT", "SENSEX50"),
+        ("NFO", "HDFCBANK27JANFUT", None),
+        ("NSE", "NIFTYBEES", None),
+        ("MCX", "CRUDEOIL27JANFUT", None),
+    ])
+    def test_index_of_a_contract(self, exchange: str, symbol: str, index: str | None) -> None:
+        assert underlying_of(exchange, symbol) == index
 
 
 # -----------------------------------------------------------------------------
@@ -340,6 +368,33 @@ class TestCheckMarketRules:
             when=_ist(2026, 4, 21, 12, 0),
         )
         assert v == []
+
+    @pytest.mark.parametrize("symbol, quantity, allowed", [
+        ("SENSEX26DEC85000CE", 20, True),
+        ("SENSEX26DEC85000CE", 25, False),
+        ("SENSEX2710785000CE", 25, True),
+        ("SENSEX2710785000CE", 20, False),
+    ])
+    def test_sensex_lot_of_the_contract_is_used(
+        self, symbol: str, quantity: int, allowed: bool,
+    ) -> None:
+        v = check_market_rules(
+            exchange="BFO", product="NRML", quantity=quantity,
+            tradingsymbol=symbol, underlying="SENSEX",
+            when=_ist(2026, 12, 24, 12, 0),
+        )
+        assert [x.code for x in v] == ([] if allowed else ["LOT_SIZE_MISMATCH"])
+
+    @pytest.mark.parametrize("quantity, codes", [(750, []), (650, ["LOT_SIZE_MISMATCH"])])
+    def test_lot_size_from_the_contract_list_is_used(
+        self, quantity: int, codes: list[str],
+    ) -> None:
+        v = check_market_rules(
+            exchange="NFO", product="NRML", quantity=quantity,
+            tradingsymbol="HDFCBANK27JANFUT", contract_lot_size=750,
+            when=_ist(2026, 12, 24, 12, 0),
+        )
+        assert [x.code for x in v] == codes
 
     def test_valid_nifty_lot_multiple_passes(self) -> None:
         v = check_market_rules(
