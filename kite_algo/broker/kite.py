@@ -221,13 +221,10 @@ class KiteBroker:
     # Write path
     # ------------------------------------------------------------------
 
-    def _require_live(self, action: str) -> None:
-        """Assert the two-layer safety gate before any outbound write.
-
-        Also refuses while the HALTED sentinel is set so the engine can't
-        drive orders through during a circuit-breaker. Dry-run and
-        live-enabled flags are the same as the CLI's gates — a duplicated
-        guard means the broker can't be called around the CLI layer.
+    def _require_not_halted(self, action: str) -> None:
+        """Refuse while the HALTED sentinel is set so the engine can't drive
+        orders through during a circuit-breaker. Cancelling doesn't check
+        this, because it only takes an order away.
         """
         from kite_algo.halt import read_halt
         halt = read_halt()
@@ -236,6 +233,13 @@ class KiteBroker:
                 f"{action}: refusing — trading is HALTED "
                 f"(reason: {halt.reason!r} by {halt.by})"
             )
+
+    def _require_live(self, action: str) -> None:
+        """Assert the two-layer safety gate before any outbound write.
+
+        Dry-run and live-enabled flags are the same as the CLI's gates — a
+        duplicated guard means the broker can't be called around the CLI layer.
+        """
         if self._cfg.dry_run:
             raise RuntimeError(
                 f"{action}: refusing in dry_run mode. Set TRADING_DRY_RUN=false."
@@ -261,6 +265,7 @@ class KiteBroker:
         only whether Kite *accepted* the request — the OMS may later reject
         asynchronously (engine subscribes to order updates or polls).
         """
+        self._require_not_halted("place_order")
         self._require_live("place_order")
         client = self._require_client()
 
@@ -308,6 +313,7 @@ class KiteBroker:
         """Modify an existing order. Tracks per-order mod count to stay
         under Kite's ~25-modification lifetime limit.
         """
+        self._require_not_halted("modify_order")
         self._require_live("modify_order")
         client = self._require_client()
 

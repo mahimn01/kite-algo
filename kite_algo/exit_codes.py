@@ -67,7 +67,8 @@ Used by the multi-agent coordination primitives (§Wave 3)."""
 
 HALTED = 11
 """Trading is administratively halted via the `halt` command. Resume with
-`kite-algo resume --confirm-resume`. Writes are refused while halted."""
+`kite-algo resume --confirm-resume`. Until then nothing can be placed or
+changed, but cancelling works."""
 
 OUT_OF_WINDOW = 12
 """Order attempted outside the configured live-trade window

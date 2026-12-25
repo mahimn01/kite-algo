@@ -75,14 +75,21 @@ class TestGates:
         with pytest.raises(RuntimeError, match="HALTED"):
             b.modify_order("123", _request())
 
-    def test_halt_blocks_cancel(self, tmp_path, monkeypatch) -> None:
+    def test_halt_does_not_block_cancel(self, tmp_path, monkeypatch) -> None:
+        """Cancelling only takes an order away."""
         halt_file = tmp_path / "HALTED"
         monkeypatch.setenv("KITE_HALT_PATH", str(halt_file))
         from kite_algo.halt import write_halt
         write_halt(reason="x", by="op")
-        b = _broker()
-        with pytest.raises(RuntimeError, match="HALTED"):
-            b.cancel_order("123")
+        kc = Mock()
+        _broker(kite_client=kc).cancel_order("123")
+        kc.cancel_order.assert_called_once_with(variety="regular", order_id="123")
+
+    def test_cancel_still_needs_live_mode(self) -> None:
+        with pytest.raises(RuntimeError, match="dry_run"):
+            _broker(dry_run=True).cancel_order("123")
+        with pytest.raises(RuntimeError, match="TRADING_ALLOW_LIVE"):
+            _broker(live_enabled=False).cancel_order("123")
 
 
 # -----------------------------------------------------------------------------

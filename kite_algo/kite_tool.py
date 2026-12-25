@@ -879,7 +879,6 @@ def cmd_alerts_modify(args: argparse.Namespace) -> int:
 
 def cmd_alerts_delete(args: argparse.Namespace) -> int:
     _require_yes(args, "delete an alert")
-    _require_not_halted("delete an alert")
     _require_write_authorized(args, "delete an alert")
     client = _new_alerts_client()
     data = client.delete(args.uuid)
@@ -1141,7 +1140,6 @@ def cmd_group_status(args: argparse.Namespace) -> int:
 def cmd_group_cancel(args: argparse.Namespace) -> int:
     """Cancel every still-open leg of a group. --yes required."""
     _require_yes(args, "cancel all open legs in a group")
-    _require_not_halted("cancel all open legs in a group")
     _require_write_authorized(args, "cancel all open legs in a group")
 
     from kite_algo.groups import GroupStore
@@ -1600,9 +1598,10 @@ def cmd_time(args: argparse.Namespace) -> int:
 # =============================================================================
 
 def cmd_halt(args: argparse.Namespace) -> int:
-    """Write the HALTED sentinel — every subsequent write command refuses
-    until the sentinel is removed. Safe to call while already halted (the
-    new reason / expires-in overwrite the existing sentinel).
+    """Write the HALTED sentinel — every command that places or changes
+    something refuses until the sentinel is removed. Cancelling still works.
+    Safe to call while already halted (the new reason / expires-in overwrite
+    the existing sentinel).
     """
     expires_seconds = None
     if args.expires_in:
@@ -2789,10 +2788,10 @@ def _require_yes(args: argparse.Namespace, action: str) -> None:
 
 
 def _require_not_halted(action: str) -> None:
-    """Check the HALTED sentinel at the top of every write command.
+    """Refuse to place or change anything while the HALTED sentinel is set.
 
-    Raises HaltActive which classifies as exit code 11. The message in the
-    error envelope explains how to resume.
+    Commands that cancel or delete don't call this. They only take orders
+    away, and that has to work during a halt.
     """
     state = read_halt()
     if state is not None:
@@ -3173,7 +3172,6 @@ def _wait_for_fill(client: Any, order_id: str, *, timeout: float) -> dict:
 
 def cmd_cancel(args: argparse.Namespace) -> int:
     _require_yes(args, "cancel an order")
-    _require_not_halted("cancel an order")
     _require_write_authorized(args, "cancel an order")
     _set_audit_context(args, kite_order_id=args.order_id, action="cancel")
     client = _new_client()
@@ -3233,7 +3231,6 @@ def cmd_cancel_all(args: argparse.Namespace) -> int:
             "retry would destroy the entire book. --confirm-panic forces "
             "the agent to acknowledge the broader blast radius explicitly."
         )
-    _require_not_halted("cancel ALL open orders")
     _require_write_authorized(args, "cancel ALL open orders")
     client = _new_client()
     orders = client.orders() or []
@@ -3312,7 +3309,6 @@ def cmd_gtt_get(args: argparse.Namespace) -> int:
 
 def cmd_gtt_delete(args: argparse.Namespace) -> int:
     _require_yes(args, "delete a GTT")
-    _require_not_halted("delete a GTT")
     _require_write_authorized(args, "delete a GTT")
     client = _new_client()
     client.delete_gtt(trigger_id=args.trigger_id)
@@ -3601,7 +3597,6 @@ def cmd_mf_place(args: argparse.Namespace) -> int:
 
 def cmd_mf_cancel(args: argparse.Namespace) -> int:
     _require_yes(args, "cancel a mutual fund order")
-    _require_not_halted("cancel a mutual fund order")
     _require_write_authorized(args, "cancel a mutual fund order")
     client = _new_client()
     try:
@@ -3665,7 +3660,6 @@ def cmd_mf_sip_modify(args: argparse.Namespace) -> int:
 
 def cmd_mf_sip_cancel(args: argparse.Namespace) -> int:
     _require_yes(args, "cancel a mutual fund SIP")
-    _require_not_halted("cancel a mutual fund SIP")
     _require_write_authorized(args, "cancel a mutual fund SIP")
     client = _new_client()
     try:
@@ -3930,7 +3924,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     # --- kill switch (halt / resume) ---
     s = add("halt", cmd_halt,
-            "Set the HALTED sentinel — refuses all write commands until cleared")
+            "Set the HALTED sentinel — nothing can be placed or changed until "
+            "cleared, cancelling still works")
     s.add_argument("--reason", required=True,
                    help="Short description of why trading is halted (stored in sentinel)")
     s.add_argument("--by", default=None,

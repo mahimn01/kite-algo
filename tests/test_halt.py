@@ -6,18 +6,22 @@ Coverage:
 - Expiry auto-clears on the next read.
 - Malformed sentinel fails closed (stays halted).
 - parse_duration accepts canonical suffix forms and bare seconds.
-- CLI integration: write commands refuse while halted; resume requires
-  --confirm-resume (not --yes).
+- CLI integration: placing and changing is refused while halted, cancelling
+  works; resume requires --confirm-resume (not --yes).
 """
 
 from __future__ import annotations
 
+import inspect
 import json
 import time
 from pathlib import Path
+from unittest.mock import Mock, call
 
 import pytest
 
+from kite_algo import kite_tool as kt
+from kite_algo.groups import GroupStore
 from kite_algo.halt import (
     DEFAULT_PATH,
     HaltActive,
@@ -231,15 +235,6 @@ class TestCliIntegration:
             kt.cmd_place(args)
         assert "HALTED" in str(exc.value)
 
-    def test_cancel_refuses_when_halted(self, halt_file) -> None:
-        from kite_algo import kite_tool as kt
-        parser = kt.build_parser()
-        kt.write_halt(reason="x", by="me")
-        args = parser.parse_args(["cancel", "--order-id", "123", "--yes"])
-        with pytest.raises(SystemExit) as exc:
-            kt.cmd_cancel(args)
-        assert "HALTED" in str(exc.value)
-
     def test_gtt_create_refuses_when_halted(self, halt_file) -> None:
         from kite_algo import kite_tool as kt
         parser = kt.build_parser()
@@ -269,3 +264,97 @@ class TestCliIntegration:
             assert "_require_not_halted" not in src, (
                 f"{name} should not block on halt — it's read-only"
             )
+
+
+# -----------------------------------------------------------------------------
+# Every command that changes something at Kite, with a complete call of it
+# -----------------------------------------------------------------------------
+
+# These only take something away, so they work during a halt.
+CANCEL_COMMANDS = {
+    "cancel": (["--order-id", "O1"], call.cancel_order(variety="regular", order_id="O1")),
+    "cancel-all": (["--confirm-panic"], call.cancel_order(variety="regular", order_id="O1")),
+    "group-cancel": (["--group-id", "GROUP"], call.cancel_order(variety="regular", order_id="O1")),
+    "gtt-delete": (["--trigger-id", "7"], call.delete_gtt(trigger_id=7)),
+    "alerts-delete": (["--uuid", "A1"], call.delete("A1")),
+    "mf-cancel": (["--order-id", "O1"], call.cancel_mf_order(order_id="O1")),
+    "mf-sip-cancel": (["--sip-id", "S1"], call.cancel_mf_sip(sip_id="S1")),
+}
+
+# These can create an order or change one, so a halt refuses them.
+PLACE_AND_CHANGE_COMMANDS = {
+    "place": ["--exchange", "NSE", "--tradingsymbol", "RELIANCE", "--transaction-type", "SELL",
+              "--order-type", "LIMIT", "--quantity", "1", "--product", "CNC", "--price", "1340",
+              "--skip-market-rules"],
+    "modify": ["--order-id", "O1", "--price", "1350"],
+    "convert-position": ["--exchange", "NSE", "--tradingsymbol", "RELIANCE", "--transaction-type",
+                         "BUY", "--position-type", "day", "--quantity", "1", "--old-product", "MIS",
+                         "--new-product", "CNC", "--confirm-convert"],
+    "gtt-create": ["--exchange", "NSE", "--tradingsymbol", "RELIANCE", "--trigger-values", "1300",
+                   "--last-price", "1340", "--quantity", "1", "--price", "1295"],
+    "gtt-modify": ["--trigger-id", "7", "--exchange", "NSE", "--tradingsymbol", "RELIANCE",
+                   "--trigger-values", "1300", "--last-price", "1340", "--orders-json",
+                   '[{"transaction_type": "SELL", "quantity": 1, "order_type": "LIMIT",'
+                   ' "product": "CNC", "price": 1295}]'],
+    "alerts-create": ["--name", "A", "--type", "simple", "--lhs-exchange", "NSE",
+                      "--lhs-tradingsymbol", "RELIANCE", "--operator", ">", "--rhs-type", "constant",
+                      "--rhs-constant", "1400"],
+    "alerts-modify": ["--uuid", "A1", "--name", "B"],
+    "mf-place": ["--tradingsymbol", "INF1", "--transaction-type", "BUY", "--amount", "1000"],
+    "mf-sip-create": ["--tradingsymbol", "INF1", "--amount", "1000", "--frequency", "monthly",
+                      "--instalments", "12"],
+    "mf-sip-modify": ["--sip-id", "S1", "--amount", "2000"],
+}
+
+
+class TestWriteCommandsWhileHalted:
+    @pytest.fixture
+    def kite(self, monkeypatch, halt_file) -> Mock:
+        """A pretend broker with one open order, live trading allowed and a halt in place."""
+        for name, value in (
+            ("TRADING_DRY_RUN", "false"),
+            ("TRADING_ALLOW_LIVE", "true"),
+            ("TRADING_LIVE_ENABLED", "true"),
+            ("TRADING_CONFIRM_TOKEN_REQUIRED", "false"),
+        ):
+            monkeypatch.setenv(name, value)
+        kite = Mock()
+        kite.orders.return_value = [{"order_id": "O1", "status": "OPEN", "variety": "regular"}]
+        kite.profile.return_value = {"exchanges": ["MF"]}
+        kite.delete.return_value = {}
+        monkeypatch.setattr(kt, "_new_client", lambda: kite)
+        monkeypatch.setattr(kt, "_new_alerts_client", lambda: kite)
+        write_halt(reason="emergency", by="me")
+        return kite
+
+    @pytest.mark.parametrize("cmd", CANCEL_COMMANDS)
+    def test_cancelling_works(self, kite, cmd) -> None:
+        group = GroupStore().start(name="SPREAD")
+        GroupStore().add_member(group_id=group.id, order_id="O1")
+        argv, sent = CANCEL_COMMANDS[cmd]
+        argv = [group.id if arg == "GROUP" else arg for arg in argv]
+
+        assert kt.main([cmd, *argv, "--yes"]) == 0
+        assert sent in kite.mock_calls
+        assert is_halted(), "cancelling must not lift the halt"
+
+    @pytest.mark.parametrize("cmd", PLACE_AND_CHANGE_COMMANDS)
+    def test_placing_and_changing_is_refused(self, kite, cmd, capsys) -> None:
+        assert kt.main([cmd, *PLACE_AND_CHANGE_COMMANDS[cmd], "--yes"]) != 0
+        assert "HALTED" in capsys.readouterr().err
+        assert kite.mock_calls == []
+
+    def test_no_write_command_is_missing_here(self) -> None:
+        """A new one has to be sorted into one of the two lists."""
+        commands = next(a for a in kt.build_parser()._actions if a.dest == "cmd").choices
+        writes = {
+            name for name, p in commands.items()
+            if "_require_write_authorized(" in inspect.getsource(p.get_default("func"))
+        }
+        assert writes == {*CANCEL_COMMANDS, *PLACE_AND_CHANGE_COMMANDS}
+
+    def test_cancelling_still_needs_live_mode(self, kite, monkeypatch, capsys) -> None:
+        monkeypatch.setenv("TRADING_DRY_RUN", "true")
+        assert kt.main(["cancel", "--order-id", "O1", "--yes"]) != 0
+        assert "dry-run" in capsys.readouterr().err
+        assert kite.mock_calls == []

@@ -1,11 +1,12 @@
-"""Trading halt sentinel — emergency kill switch for write commands.
+"""Trading halt sentinel — emergency kill switch for new and changed orders.
 
 When an operator or an automated circuit breaker detects something wrong
 (a runaway strategy, a suspicious loss, an infrastructure incident), they
 run `kite-algo halt --reason "..."`. This writes a sentinel file at
 `data/HALTED` containing the reason, the timestamp, and an optional
-expiry. Every write command checks for this sentinel at entry and
-refuses with exit code `HALTED` (11) until cleared.
+expiry. Every command that places or changes something checks for this
+sentinel at entry and refuses until it is cleared. Commands that cancel or
+delete keep working, because they only take orders away.
 
 Key properties:
 
@@ -191,7 +192,7 @@ def parse_duration(raw: str) -> float:
 
 
 class HaltActive(RuntimeError):
-    """Raised by `assert_not_halted` when a write command runs while halted."""
+    """Raised by `assert_not_halted` while trading is halted."""
     def __init__(self, state: HaltState):
         self.state = state
         super().__init__(
@@ -204,7 +205,7 @@ class HaltActive(RuntimeError):
 def assert_not_halted(path: Path | None = None) -> None:
     """Raise HaltActive if the sentinel is present (and not expired).
 
-    Call at the top of every write command. `HaltActive` classifies as
+    Call before placing or changing anything. `HaltActive` classifies as
     exit code 11 (HALTED) via `kite_algo.exit_codes`.
     """
     state = read_halt(path)
