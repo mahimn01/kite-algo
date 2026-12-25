@@ -79,7 +79,7 @@ This prints a `name`, a `description` and an `input_schema` for every command, w
 Three more options help when a program is typing the commands:
 
 - `--explain` says what a command would do, what it needs first and whether it can be undone. It never contacts Kite. So far that is written for 23 of the 68 commands, `place` among them.
-- `--idempotency-key` on `place` makes a repeat safe. If the first try finished, the same key returns the first answer and sends nothing. If the connection broke off, it looks for the order in today's list before it sends anything.
+- `--idempotency-key` on `place` makes a repeat safe, because one key sends one order. If Kite took the order, the same key shows the first answer again. If nobody can tell, `place` ends with exit code 14 and the same key only looks for the order. Once you've checked that Kite doesn't have it, `--confirm-resend` sends it again.
 - `--summary` and `--fields` cut long answers down.
 
 ## Orders are off by default
@@ -88,8 +88,8 @@ An order goes out only when all of this is true:
 
 - `.env` has `TRADING_ALLOW_LIVE=true`, `TRADING_LIVE_ENABLED=true` and `TRADING_DRY_RUN=false`. Out of the box all three are the other way round.
 - The command has `--yes`.
-- Nobody has run `halt`. It blocks everything that changes your account, cancelling included, until `resume --confirm-resume`.
-- The order passes checks for market hours and, for seven index contracts such as NIFTY and SENSEX, for lot size and the exchange's quantity limit. Up to ten times that limit it only warns. `--skip-market-rules` turns these off.
+- Nobody has run `halt`. It stops everything that places or changes something, until `resume --confirm-resume`. Cancelling still works.
+- The order passes checks for market hours and, for contracts on nine indices such as NIFTY and SENSEX, for lot size and the exchange's quantity limit. `--skip-market-rules` turns these off.
 
 While `TRADING_DRY_RUN` is on, `place` shows the margin the order would need and stops there. Kite has no practice accounts, so the first order you let through uses real money.
 
@@ -99,7 +99,9 @@ Each command you run adds a line to `data/audit/` on your computer, with keys an
 
 ## Strategies and backtests
 
-`python -m kite_algo run --strategy your_module:YourClass` runs a strategy in a loop with risk limits and order tracking. With `TRADING_BROKER=sim` and `TRADING_DRY_RUN=false` the orders go to a simulator. It fills a limit order at your price and any other order at ₹100, so it only shows that your code runs.
+`python -m kite_algo run --strategy your_module:YourClass` runs a strategy in a loop with risk limits and order tracking. It pauses during a halt. If nobody can tell whether Kite took an order, it sets a halt itself and waits for you to look.
+
+With `TRADING_BROKER=sim` and `TRADING_DRY_RUN=false` the orders go to a simulator. It fills a limit order at your price and any other order at ₹100, so it only shows that your code runs.
 
 `kite_algo/backtest` tests a strategy on past prices. It charges Indian taxes and fees and checks whether a good result could be luck. The repo has one worked example, with 11 years of hourly NIFTY prices. It needs no account and takes about 20 seconds:
 

@@ -13,7 +13,7 @@ Shape:
       "side_effects": ["live order transmitted to Kite OMS", ...],
       "preconditions": ["market open on NSE", "session valid", ...],
       "reversibility": "cancellable while OPEN; post-fill requires offset trade",
-      "idempotency": "tag-based orderbook dedup; add --idempotency-key for cross-process",
+      "idempotency": "every run places another order, unless it has the same --idempotency-key",
       "data_required": ["instrument existed in today's /instruments dump"],
       "rate_limit_bucket": "orders (10/s, 200/min, 3000/day)",
       "cost_bps": null,
@@ -232,13 +232,15 @@ _EXPLANATIONS: dict[str, dict[str, Any]] = {
         ],
         "reversibility": "cancellable while OPEN via `cancel`; post-fill requires offset trade",
         "idempotency": (
-            "tag-based orderbook dedup on in-process retry; "
-            "cross-process via --idempotency-key backed by SQLite"
+            "every run places another order, unless it has the same --idempotency-key. "
+            "Then it shows the first result, or only looks for the order if nobody "
+            "knows whether Kite took it"
         ),
         "rate_limit_bucket": "orders (10/s, 200/min, 3000/day)",
         "notes": [
             "--dry-run previews margin via order_margins (uses one API call) without transmitting.",
             "--wait-for-fill N polls order_history until terminal or timeout.",
+            "Exit code 14: nobody knows whether Kite took the order. Look for it, don't place it again.",
             "MARKET / SL-M orders now MUST include market_protection (SEBI Apr 2026).",
         ],
     },

@@ -2,10 +2,14 @@
 
 ## 2026-12
 
-### Unreleased — order checks, walk-forward Sharpe, tool descriptions, automatic tests
+### Unreleased — orders and halts, file locations, walk-forward Sharpe, tool descriptions, automatic tests
 
-- **Lot sizes and quantity limits**: four of the seven index lot sizes were out of date, so `place` refused correct orders such as one lot of NIFTY (65). Four of the five NSE quantity limits were out of date too. They now match the lists Zerodha and NSE published on 24 December 2026.
-- **Repeating an order**: when Kite had taken an order and the connection then broke off, a second `place` with the same `--idempotency-key` sent the order again. It now looks for the order in today's list first.
+- **Orders are sent once**: when Kite's answer to an order got lost, the tool looked for the order for about seven seconds and then sent it again. Orders have shown up later than that, so one could be sent twice. `place` now stops with the new exit code 14 and says how to check. The same `--idempotency-key` then only looks for the order. The new `--confirm-resend` sends it once more, from 60 seconds after the first attempt. The `run` loop sets a halt instead. An order that Kite refuses for too many requests isn't repeated either.
+- **Finding a sent order**: the tool recognised an order by its tag alone, so it could take an older order with the same tag for the new one. It now compares contract, side, product, quantity, price and time as well. A key that was used for a different order is refused.
+- **Halt**: cancelling and deleting work during a halt. They used to be refused. The `run` loop pauses instead of asking its strategy for orders that are then refused.
+- **File locations**: the halt, the login, the records of used keys, the audit log and the saved contract lists are now always in the repository's `data` folder. They used to be in a `data` folder below the current one, so a halt set in one folder didn't stop a program started in another. Nothing changes if you always start the tool in the repository folder. Files it left elsewhere are no longer read.
+- **Lot sizes**: four of the seven index lot sizes were out of date, so `place` refused correct orders such as one lot of NIFTY (65). They now match the lists Zerodha published on 24 December 2026, and NIFTYFPI and SENSEX50 are new. The SENSEX contracts expiring on 31 December 2026 keep their older size of 20. If the saved contract list is less than a day old, the size comes from there, for stock contracts too.
+- **Quantity limits**: `place` said that Kite would split an order above the exchange's limit. Kite only does that when it is asked to, which this tool never does, so such an order is refused now. The limits match the lists NSE and BSE published on 24 December 2026.
 - **Walk-forward Sharpe**: the combined out-of-sample figure had three mistakes. It scaled daily returns as if they were hourly bars, it left out the risk-free rate, and every test window lost its first bars to warming up. On the bundled NIFTY example it read 1.92 and is now 0.25.
 - **Other figures in that example**: the overfitting check, the probabilistic and Deflated Sharpe ratios and the bootstrap now subtract the risk-free rate as well. The probability of overfitting goes from 0.39 to 0.76 and the Deflated Sharpe from 0.99 to 0.05.
 - **`tools-describe`**: every command's `description` is now its help line. It used to be the usage string. `--help` shows the line as well.

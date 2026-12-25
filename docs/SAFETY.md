@@ -21,11 +21,18 @@ all applicable layers:
    - `cancel-all` additionally requires `--confirm-panic`.
    - `convert-position` additionally requires `--confirm-convert`.
 4. **Kill switch**
-   - A `data/HALTED` sentinel blocks every trading write while leaving
-     read-only reconciliation commands available.
+   - While a halt is set (`data/HALTED`), nothing can be placed or changed.
+     Reading works.
+   - Commands that only take orders away work too: `cancel`, `cancel-all`,
+     `group-cancel`, `gtt-delete`, `alerts-delete`, `mf-cancel` and
+     `mf-sip-cancel`. They still have to pass layers 1 to 3.
+   - Closing a position takes a new order. Run `resume` first or close it in
+     the Kite app.
+   - The `run` loop pauses. It doesn't ask its strategy, keeps checking the
+     orders it placed, and goes on when the halt is over.
 5. **Broker adapter gate**
-   - `KiteBroker._require_live()` independently rechecks dry-run, both live
-     flags, and the halt sentinel.
+   - `KiteBroker` rechecks dry-run and both live flags for every write, and the
+     halt before it places or changes an order.
 
 `TRADING_DRY_RUN=true` forces `place` into the read-only `order_margins()`
 preview path even when `--dry-run` was omitted. Other write commands fail
@@ -47,12 +54,27 @@ TRADING_CONFIRM_TOKEN_REQUIRED=false
 - Local order validation rejects malformed payloads before any API call.
 - Market-hours, MIS-cutoff, freeze-quantity, and lot-size checks run before
   placement unless an operator explicitly uses `--skip-market-rules`.
+- An order above the exchange's quantity limit is refused, because this tool
+  doesn't split orders. The limits are known for index contracts only.
 - MARKET and SL-M orders receive `market_protection=-1` unless overridden.
 - Placement uses deterministic/idempotent tags and a durable replay cache.
 - Write traffic is limited to 10 requests/second, 200/minute, and 3000/day;
   historical, quote, and general traffic use separate buckets.
-- Hard broker errors are never retried. Transient placement failures reconcile
-  against the live orderbook by tag before any retry.
+- An order is sent once. If Kite's answer doesn't come through, the tool looks
+  for the order in today's order list for about 7.5 seconds. If it isn't found,
+  nobody knows whether Kite took it, and the tool doesn't send it again by
+  itself. `place` ends with exit code 14 and the `run` loop sets a halt.
+  [What to do then](CLI_REFERENCE.md#exit-code-14-on-place).
+
+## Where the files are
+
+The halt, the login, the records of used keys and order groups, the audit log
+and the saved contract lists are in the `data` folder of the repository, from
+whichever folder the tool is started. A second copy of the repository has its
+own `data` folder, so a halt in one copy doesn't stop the other. To share a
+halt, set `KITE_HALT_PATH` to the same full path in both.
+
+`.env` is read from the folder the tool is started in.
 
 ## Audit and reconciliation
 

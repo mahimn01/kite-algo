@@ -4152,7 +4152,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--risk-free-rate", type=float, default=None)
 
     # --- orders (write path) ---
-    s = add("place", cmd_place, "Place a single order (validated, idempotent, rate-limited)")
+    s = add("place", cmd_place, "Place a single order (validated, sent once, rate-limited)")
     s.add_argument("--exchange", required=True, choices=["NSE", "BSE", "NFO", "BFO", "MCX", "CDS", "BCD"])
     s.add_argument("--tradingsymbol", required=True, help="e.g. RELIANCE, NIFTY2550822700CE")
     s.add_argument("--transaction-type", required=True, choices=["BUY", "SELL"])

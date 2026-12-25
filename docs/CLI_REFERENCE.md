@@ -69,7 +69,9 @@ cd /Users/mahimnpatel/Documents/Dev/kite-algo
 
 All commands:
 - Accept `--format {json,csv,table}`, default `table`.
-- Read credentials from `.env` + `data/session.json` automatically.
+- Read credentials from `.env` + `data/session.json` automatically. The `.env`
+  is the one in the folder you start the command in. The `data` folder is
+  always the one in the repository.
 - Are rate-limited automatically via `RateLimitedKiteClient`.
 - Log to stderr; structured data to stdout (so you can pipe `--format json | jq`).
 
@@ -114,17 +116,30 @@ of them.
 5. **Quantity guardrail** — `KITE_MAX_QUANTITY` env (default 100,000) catches
    `--quantity` typos. Override for genuinely larger clips.
 
-6. **Idempotent placement** — every `place` auto-generates a unique tag (or
-   accepts `--tag`). On transient failure, the placer polls the orderbook by
-   tag before retrying. Running `place` again with the same `--idempotency-key`
-   also looks there first. An order that takes more than about 7 seconds to
-   show up in the orderbook could still be sent twice.
+6. **One send per order**: `place` gives every order a tag (or takes your
+   `--tag`) and sends it once. If Kite's answer doesn't come through, it looks
+   for the order in today's order list for about 7.5 seconds. If it isn't
+   found, `place` stops with [exit code 14](#exit-code-14-on-place), because
+   the order can still show up later.
 
 7. **Dry-run** — `place --dry-run` or `TRADING_DRY_RUN=true` calls
    `order_margins()` for a margin
    preview only. The payload is field-whitelisted; `price` is omitted for
    MARKET orders. Banner reads `=== DRY RUN — margin preview only. NO order
    transmitted. ===`
+
+8. **Halt**: `halt --reason "..."` stops every command that places or changes
+   something, until `resume --confirm-resume`. Reading still works, and so do
+   `cancel`, `cancel-all`, `group-cancel`, `gtt-delete`, `alerts-delete`,
+   `mf-cancel` and `mf-sip-cancel`.
+
+9. **Exchange rules**: `place` refuses an order outside trading hours and an
+   `MIS` order after the daily cutoff. For contracts on nine indices it also
+   refuses a quantity that isn't a multiple of the lot size, or that is above
+   the exchange's limit for one order. For other NFO and BFO contracts it
+   checks the lot size when the saved contract list is less than a day old
+   (`instruments --exchange NFO --refresh` saves a new one).
+   `--skip-market-rules` skips all of this.
 
 **A trade is only actually sent if all of these are true:**
 - `--yes` present
@@ -135,8 +150,10 @@ of them.
 - All 19 validation rules pass
 - Quantity ≤ `KITE_MAX_QUANTITY`
 - `--dry-run` NOT set
-- Idempotent placer succeeds (or the order appears in the orderbook after a
-  transient failure, in which case we just return its id)
+- No halt is set
+- The order fits the exchange rules, or `--skip-market-rules` is set
+- The `--idempotency-key`, if there is one, hasn't sent an order before (or
+  `--confirm-resend` is set after exit code 14)
 
 ---
 
@@ -163,8 +180,8 @@ accidentally exceed them even in tight loops.
 | `InputException` | Hard — bad parameters / price outside circuit. | Never |
 | `OrderException` | Hard — OMS reject (margin, holdings, risk). | Never |
 | `PermissionException` | Hard — account lacks feature. | Never |
-| `NetworkException` | Transient. | Yes, with orderbook check for orders |
-| `DataException` | Transient. | Yes |
+| `NetworkException` | Transient. | Reads yes, [an order never](#exit-code-14-on-place) |
+| `DataException` | Transient. | Reads yes, [an order never](#exit-code-14-on-place) |
 | `GeneralException` | Hard — catch-all for account blocks. NOT retried. | Never |
 
 String patterns also classified as transient: `timeout`, `timed out`, `connection reset`,
@@ -295,7 +312,9 @@ Fills for one order (multiple if partial).
   [--disclosed-quantity <INT>]
   [--iceberg-legs <INT>]     # 2..50, required for iceberg
   [--iceberg-quantity <INT>] # legs * qty must equal quantity
-  [--tag <STR>]              # auto-generated if omitted; used for idempotency
+  [--tag <STR>]              # auto-generated if omitted
+  [--idempotency-key <STR>]  # makes it safe to repeat the command
+  [--confirm-resend]         # send once more, only after exit code 14
   [--dry-run]                # preview margin/charges, DO NOT transmit
   [--wait-for-fill <SEC>]    # poll until COMPLETE/REJECTED/CANCELLED
   [--confirm-token <TOKEN>]  # required when configured
@@ -310,13 +329,13 @@ Fills for one order (multiple if partial).
    preview; return. `price` omitted for MARKET orders.
 3. Generate `tag` if omitted (14-char `KA` + random alphanumeric).
 4. `IdempotentOrderPlacer.place()`:
-   - Rate-limit via `wait_order()`.
-   - Submit `place_order`.
-   - On transient error: poll orderbook by tag with exponential delays
-     (0.5s, 1.0s, 1.5s, 2.0s, 2.5s). If tag found → return its order_id.
-     If not found after ~7.5s → retry (max 3 attempts).
-   - On hard error (InputException, OrderException, TokenException,
-     PermissionException): surface immediately, no retry.
+   - Rate-limit via `wait_order()`, then check once more that no halt is set.
+   - Submit `place_order`, once.
+   - If Kite refuses the order: show the error and exit 1.
+   - If there is no clear answer: look for the order in the order list, five
+     times in about 7.5 seconds. It has to match in tag, contract, side,
+     product, quantity, price and time. If it is there, go on with its
+     order_id. If not, stop with [exit code 14](#exit-code-14-on-place).
 5. If `--wait-for-fill N`: poll `order_history` with 100ms → 1s exponential
    backoff. Return terminal state (COMPLETE / REJECTED / CANCELLED) or
    `TIMEOUT`.
@@ -662,14 +681,17 @@ mf-sip-cancel --sip-id X --yes
   | jq '[.[] | select(.order_id == "<ID>")] | length'
 ```
 
-### 4. Place real limit with idempotent retry + fill confirmation
+### 4. Place a real limit order, safe to repeat, and wait for the fill
+
+Use a new key for every new order. Repeating the command with the same key
+doesn't place a second one.
 
 ```bash
 .venv/bin/python -m kite_algo.kite_tool place \
   --exchange NSE --tradingsymbol RELIANCE \
   --transaction-type BUY --order-type LIMIT \
   --quantity 1 --product CNC --price 1340 \
-  --tag STRAT_MOMENTUM01 \
+  --idempotency-key momentum-reliance-1 \
   --wait-for-fill 30 --yes --format json
 ```
 
@@ -735,15 +757,33 @@ symbol/exchange mismatch.
 **Cause**: not enough free cash/collateral.
 **Action**: check `margins`. Reduce quantity or free up capital. NOT retried.
 
-### NetworkException on place
-**Cause**: transient network issue.
-**Action**: `IdempotentOrderPlacer` handles this automatically — polls the
-orderbook by tag for ~7.5s, retries if not found. You do nothing.
+### Exit code 14 on place
+**Cause**: the order was sent, Kite's answer didn't come through, and the tool
+couldn't find the order in today's order list. Kite may have taken it all the
+same, and it can show up later.
+**Action**: don't place it again. Look for it first.
+
+1. Look with `orders` or in the Kite app. If you used `--idempotency-key`, you
+   can also repeat the same command. It only looks for the order and sends
+   nothing. If Kite has it, you get its order_id and exit code 0.
+2. Wait at least 60 seconds after the first attempt, as
+   [Zerodha advises](https://forum.kite.trade/t/how-to-handle-400-order-request-timed-out-kiteexception-when-placing-a-cover-order/6967).
+3. If Kite still doesn't have it, repeat the command with the same key and
+   `--confirm-resend`. It looks once more and then sends the order again. This
+   works once per key, and only on the day of the first attempt.
+
+Orders have shown up more than two minutes late. If that happens after step 3,
+you have two of them. Without an `--idempotency-key` the tool can't tell a
+repeat from a new order, so repeating the command sends it straight away.
+
+The `run` loop can't ask you, so it sets a halt with the order in the reason.
+Look for the order, then run `resume --confirm-resume`.
 
 ### 429 Too Many Requests
 **Cause**: rate limit exceeded.
 **Action**: `RateLimitedKiteClient` prevents this proactively. If you see it,
-multiple processes are sharing the API key — consolidate into one.
+multiple processes are sharing the API key — consolidate into one. An order
+that gets this answer was not placed, and `place` doesn't repeat it.
 
 ### MF commands fail with "attribute name must be string, not 'NoneType'"
 **Cause**: SDK bug when account lacks MF subscription.
