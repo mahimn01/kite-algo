@@ -16,6 +16,8 @@ from kite_algo.broker.base import MarketDataSnapshot
 from kite_algo.broker.kite import KiteBroker
 from kite_algo.config import KiteConfig, TradingConfig
 from kite_algo.instruments import InstrumentSpec
+from kite_algo.orders import TradeIntent
+from kite_algo.risk import RiskLimits, RiskManager, RiskViolation
 
 
 def _cfg() -> TradingConfig:
@@ -147,3 +149,68 @@ class TestMarketDataSnapshot:
         )
         assert snap.volume == 0
         assert isinstance(snap.volume, int)
+
+
+class TestSharesFromEarlierDays:
+    """Kite lists them as holdings, apart from today's trades. The loop didn't look there and called their sale a short."""
+
+    @pytest.mark.parametrize("listed_on", ["NSE", "BSE"])
+    @pytest.mark.parametrize("holding, today, left", [
+        ({"quantity": 100}, 0, 100),
+        ({"t1_quantity": 10}, 0, 10),                          # bought yesterday
+        ({"quantity": 60, "used_quantity": 40}, -40, 60),      # 40 of 100 sold today
+        ({"quantity": 60, "used_quantity": 40}, -10, 90),      # and 30 bought again
+        ({"quantity": 0, "used_quantity": 100}, -100, 0),
+        (None, -100, 0),                                       # all sold, and not listed any more
+        (None, 25, 25),                                        # bought today
+    ])
+    def test_what_is_left_can_be_sold(
+        self, holding: dict[str, int] | None, today: int, left: int, listed_on: str,
+    ) -> None:
+        broker = KiteBroker(_cfg())
+        broker._client = Mock()  # type: ignore[attr-defined]
+        broker._client.positions.return_value = {"net": [
+            {"tradingsymbol": "SBIN", "exchange": "NSE", "product": "CNC", "quantity": today},
+            {"tradingsymbol": "SBIN", "exchange": "NSE", "product": "MIS", "quantity": 7},
+        ]}
+        broker._client.holdings.return_value = [
+            {"tradingsymbol": "INFY", "exchange": "NSE", "product": "CNC", "quantity": 500},
+            *([{"tradingsymbol": "SBIN", "exchange": listed_on, "product": "CNC", **holding}] if holding else []),
+        ]
+        no_limit_left = RiskManager(RiskLimits(
+            max_order_quantity=0, respect_mis_cutoff=False, respect_market_hours=False,
+        ))
+
+        def order(side: str, quantity: int) -> None:
+            no_limit_left.validate(
+                TradeIntent(InstrumentSpec("SBIN"), side, quantity, order_type="MARKET"), broker, Mock(),
+            )
+
+        if left:
+            order("SELL", left)
+        for side, quantity in ("SELL", left + 1), ("BUY", 1):
+            with pytest.raises(RiskViolation, match="ORDER_QTY_EXCEEDED"):
+                order(side, quantity)
+
+    def test_without_an_answer_about_them_only_delivery_orders_wait(self) -> None:
+        """They have nothing to do with the others. And 'no answer' must not count as 'no shares'."""
+        broker = KiteBroker(_cfg())
+        broker._client = Mock()  # type: ignore[attr-defined]
+        broker._client.positions.return_value = {"net": [
+            {"tradingsymbol": "NIFTY27JAN26000PE", "exchange": "NFO", "product": "NRML", "quantity": -65},
+            {"tradingsymbol": "SBIN", "exchange": "NSE", "product": "MIS", "quantity": 7},
+            {"tradingsymbol": "SBIN", "exchange": "NSE", "product": "CNC", "quantity": 7},
+        ]}
+        broker._client.holdings.side_effect = ConnectionError("timed out")
+        risk = RiskManager(RiskLimits(respect_mis_cutoff=False, respect_market_hours=False))
+
+        def order(instrument: InstrumentSpec, side: str, quantity: int, product: str) -> None:
+            risk.validate(
+                TradeIntent(instrument, side, quantity, order_type="MARKET", product=product), broker, Mock(),
+            )
+
+        order(InstrumentSpec("NIFTY27JAN26000PE", "NFO"), "BUY", 65, "NRML")
+        order(InstrumentSpec("SBIN"), "SELL", 7, "MIS")
+        for side in "SELL", "BUY":
+            with pytest.raises(ConnectionError):
+                order(InstrumentSpec("SBIN"), side, 7, "CNC")

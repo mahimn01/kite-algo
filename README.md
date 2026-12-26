@@ -129,7 +129,7 @@ The two options studies next to it price options with a formula, because Kite de
 
 ## Known issues
 
-- The risk limits of the `run` loop also stop orders that close a position. After the daily loss limit, or with too much margin in use, close it yourself with `place` or in the Kite app.
+- The daily loss limit of the `run` loop looks at the money that is still free. Money spent on shares, or blocked for futures and options, counts as a loss too. So the loop can stop opening positions although it hasn't lost anything. Orders that close a position still go out.
 - The `run` loop doesn't tell its strategy what became of an order. After a halt the strategy can ask for the same order again.
 - `modify`, `gtt-create` and `gtt-modify` don't check market hours, lot size or the quantity limit. Only `place` does.
 - The tool doesn't know market holidays. It also counts MCX as closed from 23:30, although some contracts trade until 23:55 in winter.

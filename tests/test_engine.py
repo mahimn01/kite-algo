@@ -167,6 +167,20 @@ class TestRunOnce:
         decisions = store.query("SELECT * FROM decisions WHERE accepted=0")
         assert len(decisions) == 1
 
+    def test_a_strategy_can_sell_after_the_loss_limit(self) -> None:
+        """And it can't buy any more."""
+        broker = SimBroker()
+        risk = RiskManager(RiskLimits(max_daily_loss_inr=1_000, respect_mis_cutoff=False, respect_market_hours=False))
+        held: list[int] = []
+        for side, quantity in ("BUY", 10), ("BUY", 5), ("SELL", 4), ("SELL", 6):
+            Engine(
+                broker=broker, config=_cfg(dry_run=False), risk=risk,
+                strategy=_Strat([[_intent(side=side, quantity=quantity)]]),
+            ).run_once()
+            broker._cash = 900_000
+            held.append(sum(p.quantity for p in broker.get_positions()))
+        assert held == [10, 10, 6, 0]
+
     def test_empty_intents_no_error(self) -> None:
         broker = SimBroker()
         strategy = _Strat([[]])
@@ -211,6 +225,7 @@ class TestStrategyExceptions:
         broker = MagicMock()
         broker.place_order.side_effect = TokenException("expired")
         broker.get_positions.return_value = []
+        broker.get_holdings.return_value = []
         broker.get_account_snapshot.return_value = Mock(
             user_id="U", net_liquidation=100_000,
             available_cash=100_000, margin_used=0, margin_available=100_000,
@@ -253,6 +268,7 @@ def _broker_with_open_order() -> MagicMock:
     """Takes every order as O1 and says that it is still open."""
     broker = MagicMock()
     broker.get_positions.return_value = []
+    broker.get_holdings.return_value = []
     broker.get_account_snapshot.return_value = Mock(
         user_id="U", net_liquidation=100_000,
         available_cash=100_000, margin_used=0, margin_available=100_000,

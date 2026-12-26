@@ -14,7 +14,7 @@ from kite_algo.broker.base import (
     Position,
     Variety,
 )
-from kite_algo.instruments import InstrumentSpec
+from kite_algo.instruments import InstrumentSpec, Product
 
 
 class SimBroker:
@@ -25,7 +25,7 @@ class SimBroker:
 
     def __init__(self, cash: float = 1_000_000.0):
         self._cash = cash
-        self._positions: dict[str, Position] = {}
+        self._positions: dict[tuple[str, Product], Position] = {}
         self._connected = False
         self._order_ids = itertools.count(1)
 
@@ -50,6 +50,9 @@ class SimBroker:
 
     def get_positions(self) -> list[Position]:
         return list(self._positions.values())
+
+    def get_holdings(self) -> list[Position]:
+        return []
 
     def get_market_data_snapshot(self, instrument: InstrumentSpec) -> MarketDataSnapshot:
         price = 100.0
@@ -84,11 +87,12 @@ class SimBroker:
         order_id = str(next(self._order_ids))
         price = req.limit_price or 100.0
         self._cash -= price * req.quantity * (1 if req.side == "BUY" else -1)
-        key = req.instrument.kite_key
+        key = (req.instrument.kite_key, req.product)
+        held = self._positions[key].quantity if key in self._positions else 0
         self._positions[key] = Position(
             instrument=req.instrument,
             product=req.product,
-            quantity=req.quantity * (1 if req.side == "BUY" else -1),
+            quantity=held + req.quantity * (1 if req.side == "BUY" else -1),
             avg_price=price,
             last_price=price,
         )

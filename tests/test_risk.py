@@ -41,6 +41,7 @@ def _snap(spec, last=1340.0) -> MarketDataSnapshot:
 def _make_broker(positions=None, account=None) -> Mock:
     b = Mock()
     b.get_positions.return_value = positions or []
+    b.get_holdings.return_value = []
     b.get_account_snapshot.return_value = account or _account()
     return b
 
@@ -280,6 +281,141 @@ class TestStrategyCap:
         with pytest.raises(RiskViolation, match="STRATEGY_CAP"):
             rm.validate(_intent(quantity=10, strategy="s1"),
                         _make_broker(), _snap_fn())
+
+
+class TestClosingOrders:
+    """An order that only makes a position smaller skips our own limits.
+
+    After the daily loss limit the loop refused to sell what was losing.
+    """
+
+    @staticmethod
+    def _after_a_bad_day(**limits) -> RiskManager:
+        """Every limit is reached."""
+        rm = RiskManager(RiskLimits(
+            max_order_quantity=0, max_single_order_inr=0, max_abs_position_per_symbol=0,
+            max_notional_exposure_inr=0, max_margin_utilization=0, max_daily_loss_inr=0,
+            strategy_notional_cap_inr=1, respect_mis_cutoff=False, respect_market_hours=False, **limits,
+        ))
+        rm._session_start_equity = 2_000_000.0
+        return rm
+
+    @staticmethod
+    def _broker(symbol: str, exchange: str, product: str, held: int) -> Mock:
+        broker = _make_broker(positions=[Position(
+            instrument=_spec(symbol, exchange), product=product, quantity=held, avg_price=1300, last_price=1340,
+        )])
+        broker.get_account_snapshot.side_effect = RuntimeError("no answer")
+        return broker
+
+    @pytest.mark.parametrize("symbol, exchange, product, held, side, quantity", [
+        ("RELIANCE", "NSE", "CNC", 300, "SELL", 300),
+        ("RELIANCE", "NSE", "CNC", 300, "SELL", 50),
+        ("RELIANCE", "NSE", "MIS", -300, "BUY", 300),
+        ("NIFTY27JAN26000CE", "NFO", "NRML", -650, "BUY", 650),
+        ("NIFTY27JAN26000CE", "NFO", "NRML", 650, "SELL", 65),
+    ])
+    def test_no_limit_stops_it(
+        self, symbol: str, exchange: str, product: str, held: int, side: str, quantity: int,
+    ) -> None:
+        """Not even if there is no price and Kite doesn't say how much money there is."""
+        no_price = Mock(side_effect=RuntimeError("no price"))
+        self._after_a_bad_day().validate(
+            _intent(instrument=_spec(symbol, exchange), product=product, side=side, quantity=quantity,
+                    order_type="MARKET", limit_price=None, strategy="s1"),
+            self._broker(symbol, exchange, product, held), no_price,
+        )
+
+    @pytest.mark.parametrize("limit, value", [
+        ("max_order_quantity", 1), ("max_single_order_inr", 1), ("max_abs_position_per_symbol", 1),
+        ("max_notional_exposure_inr", 1), ("max_margin_utilization", 0.1), ("max_daily_loss_inr", 1),
+        ("strategy_notional_cap_inr", 1),
+    ])
+    @pytest.mark.parametrize("product, exchange, held, side, quantity", [
+        ("MIS", "NSE", 300, "BUY", 5),        # makes it bigger
+        ("MIS", "NSE", 300, "SELL", 305),     # sells more than there is
+        ("MIS", "NSE", -300, "BUY", 305),
+        ("MIS", "NSE", 0, "SELL", 5),
+        ("MIS", "BSE", 300, "SELL", 5),       # an intraday position on the other exchange is another one
+        ("CNC", "NSE", 300, "SELL", 5),       # shares for delivery stay when an intraday order sells
+    ])
+    def test_every_limit_still_stops_everything_else(
+        self, limit: str, value: float, product: str, exchange: str, held: int, side: str, quantity: int,
+    ) -> None:
+        rm = RiskManager(RiskLimits(
+            allow_short=True, respect_mis_cutoff=False, respect_market_hours=False, **{limit: value},
+        ))
+        rm._session_start_equity = 1_000_100.0
+        broker = _make_broker(
+            positions=[Position(
+                instrument=_spec(exchange=exchange), product=product, quantity=held, avg_price=1300, last_price=1340,
+            )],
+            account=_account(used=500_000),
+        )
+        with pytest.raises(RiskViolation):
+            rm.validate(_intent(product="MIS", side=side, quantity=quantity, strategy="s1"), broker, _snap_fn())
+
+    def test_the_loss_of_the_day_counts_from_a_closing_order_too(self) -> None:
+        """Only an order that opened a position noted what the account was worth. A loss before it was forgotten."""
+        broker = self._broker("RELIANCE", "NSE", "CNC", 300)
+        broker.get_account_snapshot.side_effect = [RuntimeError("no answer"), _account(), _account(net=940_000)]
+        rm = RiskManager(RiskLimits(respect_market_hours=False))
+        for _ in range(2):  # the first goes out too, although nobody knows what the account is worth
+            rm.validate(_intent(side="SELL", quantity=100), broker, _snap_fn())
+        with pytest.raises(RiskViolation, match="DAILY_LOSS_CIRCUIT_BREAKER"):
+            rm.validate(_intent(), broker, _snap_fn())
+
+    @pytest.mark.parametrize("answer, problem", [
+        (RuntimeError("no answer"), "no answer"), (_account(net=0), "Kite shows no free money"),
+    ])
+    def test_a_day_without_a_starting_value_is_logged(
+        self, answer: object, problem: str, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        broker = self._broker("RELIANCE", "NSE", "CNC", 300)
+        broker.get_account_snapshot.side_effect = [answer]
+        RiskManager(RiskLimits(respect_market_hours=False)).validate(
+            _intent(side="SELL", quantity=100), broker, _snap_fn())
+        assert f"counts from a later order: {problem}" in caplog.text
+
+    @pytest.mark.parametrize("held, order", [
+        (300, {"side": "SELL", "variety": "co"}),  # a cover order leaves a stop order behind
+        (-300, {"side": "BUY", "variety": "co"}),
+        (-300, {"side": "sell"}),                  # looked like a purchase, but Kite would sell
+    ])
+    def test_only_a_plain_order_counts_as_closing(self, held: int, order: dict[str, str]) -> None:
+        broker = self._broker("RELIANCE", "NSE", "MIS", held)
+        broker.get_account_snapshot.side_effect = None
+        with pytest.raises(RiskViolation):
+            self._after_a_bad_day(allow_short=True).validate(
+                _intent(product="MIS", quantity=300, **order), broker, _snap_fn())
+
+    @pytest.mark.parametrize("quantity, code", [
+        (1820, "FREEZE_QTY_EXCEEDED"), (100, "LOT_SIZE_MISMATCH"), (0, "QUANTITY_NOT_POSITIVE"),
+    ])
+    def test_the_rules_of_the_exchange_stay(self, quantity: int, code: str) -> None:
+        broker = self._broker("NIFTY27JAN26000CE", "NFO", "NRML", 6500)
+        intent = _intent(instrument=_spec("NIFTY27JAN26000CE", "NFO"), product="NRML", side="SELL", quantity=quantity)
+        with pytest.raises(RiskViolation, match=code):
+            RiskManager(RiskLimits(respect_market_hours=False)).validate(intent, broker, _snap_fn())
+
+    @pytest.mark.parametrize("product, when, code", [
+        ("CNC", datetime(2026, 12, 27, 11, 0, tzinfo=IST), "MARKET_CLOSED"),       # a Sunday
+        ("MIS", datetime(2026, 12, 28, 15, 25, tzinfo=IST), "MIS_PAST_CUTOFF"),
+    ])
+    def test_the_hours_of_the_market_stay(
+        self, monkeypatch: pytest.MonkeyPatch, product: str, when: datetime, code: str,
+    ) -> None:
+        monkeypatch.setattr("kite_algo.risk.now_ist", lambda: when)
+        broker = self._broker("RELIANCE", "NSE", product, 300)
+        with pytest.raises(RiskViolation, match=code):
+            RiskManager().validate(_intent(product=product, side="SELL", quantity=300), broker, _snap_fn())
+
+    def test_an_intraday_sale_of_delivery_shares_is_a_short(self, rm) -> None:
+        """Kite keeps the two products apart. The shares would stay, and a short position would be added."""
+        broker = self._broker("RELIANCE", "NSE", "CNC", 300)
+        broker.get_account_snapshot.side_effect = None
+        with pytest.raises(RiskViolation, match="SHORT_NOT_ALLOWED"):
+            rm.validate(_intent(product="MIS", side="SELL", quantity=5), broker, _snap_fn())
 
 
 class TestPriceResolution:

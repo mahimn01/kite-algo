@@ -18,6 +18,7 @@ risk is a terminal gate.
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime
@@ -36,6 +37,8 @@ from kite_algo.market_rules import (
 )
 from kite_algo.orders import TradeIntent
 
+log = logging.getLogger(__name__)
+
 
 # -----------------------------------------------------------------------------
 # Limits
@@ -47,6 +50,9 @@ class RiskLimits:
 
     Defaults are intentionally conservative — a strategy can override by
     passing a custom RiskLimits to RiskManager.
+
+    An order that only makes a position smaller skips all of these, except
+    the rules of the Indian market.
     """
     # Per-order limits
     max_order_quantity: int = 10_000
@@ -166,19 +172,34 @@ class RiskManager:
     ) -> None:
         """Raise RiskViolation if any limit would be breached. Otherwise
         records the notional against the strategy's running total and
-        returns.
+        returns. An order that only makes a position smaller isn't recorded,
+        and only the rules of the market can stop it.
         """
-        self._check_order_shape(intent)
+        if intent.quantity <= 0:
+            raise RiskViolation("QUANTITY_NOT_POSITIVE",
+                                f"quantity must be positive, got {intent.quantity}")
+        if intent.side not in ("BUY", "SELL"):
+            # The checks below take everything but "SELL" for a purchase
+            raise RiskViolation("SIDE_UNKNOWN",
+                                f"side must be BUY or SELL, got {intent.side!r}")
         self._check_time_rules(intent)
-
-        inst = intent.instrument
-        price = self._price(intent, get_snapshot)
-        trade_notional = abs(price * intent.quantity)
-
-        self._check_order_notional(intent, trade_notional)
         self._check_freeze_and_lot(intent)
 
         positions = broker.get_positions() or []
+        if intent.product == "CNC":
+            # Nothing else can sell them. So a failed request for them can't
+            # keep an intraday or a futures position open.
+            positions = positions + broker.get_holdings()
+        if _only_closes(intent, positions):
+            # No limit may keep a position open, least of all after a loss
+            self._note_session_start(broker)
+            return
+
+        self._check_order_quantity(intent)
+        price = self._price(intent, get_snapshot)
+        trade_notional = abs(price * intent.quantity)
+        self._check_order_notional(intent, trade_notional)
+
         account = broker.get_account_snapshot()
         self._update_session_start(account)
 
@@ -201,10 +222,7 @@ class RiskManager:
     # Individual checks
     # --------------------------------------------------------------
 
-    def _check_order_shape(self, intent: TradeIntent) -> None:
-        if intent.quantity <= 0:
-            raise RiskViolation("QUANTITY_NOT_POSITIVE",
-                                f"quantity must be positive, got {intent.quantity}")
+    def _check_order_quantity(self, intent: TradeIntent) -> None:
         if intent.quantity > self._limits.max_order_quantity:
             raise RiskViolation("ORDER_QTY_EXCEEDED",
                                 f"quantity {intent.quantity} exceeds max_order_quantity "
@@ -289,9 +307,8 @@ class RiskManager:
     ) -> None:
         if self._limits.allow_short:
             return
-        current_qty = _current_quantity(positions, intent.instrument)
         delta = intent.quantity if intent.side == "BUY" else -intent.quantity
-        resulting = current_qty + delta
+        resulting = _held(intent, positions) + delta
         if resulting < 0:
             raise RiskViolation(
                 "SHORT_NOT_ALLOWED",
@@ -361,6 +378,18 @@ class RiskManager:
                 f"₹{trade_notional:,.0f} would exceed cap ₹{cap:,.0f}",
             )
 
+    def _note_session_start(self, broker: Broker) -> None:
+        """For a closing order, which goes out even if Kite doesn't answer."""
+        if self._session_start_equity is not None:
+            return
+        problem: object = "Kite shows no free money"
+        try:
+            self._update_session_start(broker.get_account_snapshot())
+        except Exception as exc:
+            problem = exc
+        if self._session_start_equity is None:
+            log.warning("risk: the day's loss counts from a later order: %s", problem)
+
     def _update_session_start(self, account: AccountSnapshot) -> None:
         if self._session_start_equity is not None:
             return
@@ -406,6 +435,37 @@ def _current_quantity(positions: list[Position], instrument: InstrumentSpec) -> 
         ):
             total += int(p.quantity)
     return total
+
+
+def _held(intent: TradeIntent, positions: list[Position]) -> int:
+    """How much the account has of this contract under the same product.
+
+    An order under another product opens a position of its own.
+
+    Kite lists shares from earlier days under NSE or BSE, wherever the last
+    close was higher, and not where they were bought. So delivery shares
+    (CNC) count for both. They can't be sold short, so there are never fewer
+    than none of them.
+    https://kite.trade/forum/discussion/8422/orders-going-to-bse
+    """
+    inst, delivery = intent.instrument, intent.product == "CNC"
+    exchanges = ("NSE", "BSE") if delivery else (inst.exchange,)
+    total = sum(
+        int(p.quantity) for p in positions
+        if (p.instrument.symbol, p.product) == (inst.symbol, intent.product)
+        and p.instrument.exchange in exchanges
+    )
+    return max(total, 0) if delivery else total
+
+
+def _only_closes(intent: TradeIntent, positions: list[Position]) -> bool:
+    """True if the order can only make a position smaller.
+
+    A cover order can't, because a stop order always comes with it.
+    https://support.zerodha.com/category/trading-and-markets/charts-and-orders/order/articles/what-are-cover-orders-and-how-to-use-them
+    """
+    held = _held(intent, positions)
+    return intent.variety != "co" and intent.quantity <= (held if intent.side == "SELL" else -held)
 
 
 def _underlying_for(instrument: InstrumentSpec) -> str | None:

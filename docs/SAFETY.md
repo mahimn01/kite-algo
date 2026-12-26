@@ -56,6 +56,21 @@ TRADING_CONFIRM_TOKEN_REQUIRED=false
   placement unless an operator explicitly uses `--skip-market-rules`.
 - An order above the exchange's quantity limit is refused, because this tool
   doesn't split orders. The limits are known for index contracts only.
+- The `run` loop has limits of its own on the size of an order, the position,
+  the margin in use and the day's loss (`kite_algo/risk.py`). They don't apply
+  to an order that only makes a position smaller: the same contract, the same
+  product, and not more of it than the account holds. Market hours, the MIS
+  cutoff, lot sizes and the exchange's quantity limits still apply to it, and a
+  halt stops it too. A cover order never counts as such an order, because [a stop
+  order always comes with it](https://support.zerodha.com/category/trading-and-markets/charts-and-orders/order/articles/what-are-cover-orders-and-how-to-use-them).
+- These limits look at what the account holds, not at orders that are still
+  open. Two orders that each sell the same 100 shares both pass. With `MIS` or
+  `NRML` the second one leaves you short.
+- The loop can still refuse to sell three kinds of your own shares: those whose
+  name differs between NSE and BSE, those you bought on an earlier day with
+  Zerodha's loan (MTF), and those you have pledged. Sell them in the Kite app.
+  While Kite doesn't answer the request for your holdings, the loop can't buy or
+  sell any delivery shares (`CNC`). That includes selling those you bought today.
 - MARKET and SL-M orders receive `market_protection=-1` unless overridden.
 - Placement uses deterministic/idempotent tags and a durable replay cache.
 - Write traffic is limited to 10 requests/second, 200/minute, and 3000/day;

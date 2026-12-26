@@ -114,6 +114,10 @@ class KiteBroker:
         )
 
     def get_positions(self) -> list[Position]:
+        """Today's trades and what is open in futures and options.
+
+        Shares from earlier days are in get_holdings().
+        """
         client = self._require_client()
         payload = client.positions() or {}
         rows = payload.get("net", []) if isinstance(payload, dict) else []
@@ -134,6 +138,27 @@ class KiteBroker:
                 )
             )
         return out
+
+    def get_holdings(self) -> list[Position]:
+        """Shares from earlier days, as many as there were this morning.
+
+        If 40 of 100 such shares are sold today, their holding says quantity
+        60 and used_quantity 40, and get_positions() has a position of -40.
+        Shares bought yesterday are in t1_quantity. So the three together are
+        what was there this morning.
+        https://kite.trade/forum/discussion/15333/understanding-the-response-of-holdings-api
+        """
+        return [
+            Position(
+                instrument=InstrumentSpec(symbol=h["tradingsymbol"], exchange=h["exchange"]),
+                product="CNC",
+                quantity=sum(int(h.get(k) or 0) for k in ("quantity", "t1_quantity", "used_quantity")),
+                avg_price=float(h.get("average_price") or 0),
+                last_price=float(h.get("last_price") or 0),
+                unrealized_pnl=float(h.get("pnl") or 0),
+            )
+            for h in self._require_client().holdings() or []
+        ]
 
     def get_market_data_snapshot(self, instrument: InstrumentSpec) -> MarketDataSnapshot:
         """Fetch a point-in-time quote + OHLC + depth for `instrument`.
